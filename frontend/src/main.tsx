@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+import "./volumes/volumes.css";
 
 // macOS hides the title bar, so the layout leaves room for the window buttons.
 if (navigator.userAgent.includes("Mac")) {

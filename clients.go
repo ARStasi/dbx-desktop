@@ -7,6 +7,7 @@ import (
 	"github.com/databricks/databricks-sdk-go/config"
 	"github.com/databricks/databricks-sdk-go/service/catalog"
 	"github.com/databricks/databricks-sdk-go/service/compute"
+	"github.com/databricks/databricks-sdk-go/service/files"
 	"github.com/databricks/databricks-sdk-go/service/iam"
 	"github.com/databricks/databricks-sdk-go/service/jobs"
 	"github.com/databricks/databricks-sdk-go/service/sql"
@@ -24,6 +25,8 @@ type apiClients struct {
 	catalogs   *catalog.CatalogsAPI
 	schemas    *catalog.SchemasAPI
 	tables     *catalog.TablesAPI
+	volumes    *catalog.VolumesAPI
+	files      *files.FilesAPI
 	workspace  *workspace.WorkspaceAPI
 	clusters   *compute.ClustersAPI
 }
@@ -67,6 +70,8 @@ func (p *clientPool) get(profile string) (*apiClients, error) {
 		catalogs:   catalog.NewCatalogs(api),
 		schemas:    catalog.NewSchemas(api),
 		tables:     catalog.NewTables(api),
+		volumes:    catalog.NewVolumes(api),
+		files:      files.NewFiles(api),
 		workspace:  workspace.NewWorkspace(api),
 		clusters:   compute.NewClusters(api),
 	}

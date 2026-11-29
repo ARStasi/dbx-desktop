@@ -19,3 +19,27 @@ export function matches(name: string, query: string): boolean {
   const q = query.trim().toLowerCase();
   return q === "" || name.toLowerCase().includes(q);
 }
+
+/** A pinned catalog, or a pinned schema when `schema` is set. */
+export type Favorite = { catalog: string; schema?: string };
+
+const lower = (s: string | undefined) => (s ?? "").toLowerCase();
+
+/** Catalogs first, then their schemas, case-insensitively — the order the backend saves. */
+export function sortFavorites(favs: Favorite[]): Favorite[] {
+  return [...favs].sort(
+    (a, b) => lower(a.catalog).localeCompare(lower(b.catalog)) || lower(a.schema).localeCompare(lower(b.schema)),
+  );
+}
+
+export function isFavorite(favs: Favorite[], catalog: string, schema?: string): boolean {
+  return favs.some((f) => f.catalog === catalog && (f.schema ?? "") === (schema ?? ""));
+}
+
+/** Pins the catalog or schema, or unpins it when it is already pinned. */
+export function toggleFavorite(favs: Favorite[], catalog: string, schema?: string): Favorite[] {
+  if (isFavorite(favs, catalog, schema)) {
+    return favs.filter((f) => !(f.catalog === catalog && (f.schema ?? "") === (schema ?? "")));
+  }
+  return sortFavorites([...favs, schema ? { catalog, schema } : { catalog }]);
+}

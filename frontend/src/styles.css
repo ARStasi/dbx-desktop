@@ -27,6 +27,7 @@
   --syn-number: #1f5fa8;
   --syn-comment: #7b8d94;
   --syn-type: #7a4bc4;
+  --star: #c98a00;
 
   --rail-bg: var(--navy-700);
   --rail-text: #dfe7ea;
@@ -64,6 +65,7 @@
     --syn-number: #8cc4f5;
     --syn-comment: #7f949c;
     --syn-type: #c3a6f2;
+    --star: #f5c04a;
     --rail-bg: #0f2228;
   }
 }
@@ -816,6 +818,15 @@ dialog::backdrop {
 .side-body.cat {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.cat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 8px;
 }
 
 .cat-head {
@@ -834,36 +845,6 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.cat-select {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 4px 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-}
-
-.cat-select:focus-within {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.cat-select select {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 0;
-  border: 0;
-  outline: 0;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .input.small {
@@ -906,9 +887,13 @@ dialog::backdrop {
   flex: none;
 }
 
-.kind-catalog,
+/* Each level has its own hue, matched by the legend under the filter. */
+.kind-catalog {
+  color: var(--syn-keyword);
+}
+
 .kind-schema {
-  color: var(--text-2);
+  color: var(--syn-string);
 }
 
 .kind-table {
@@ -921,10 +906,6 @@ dialog::backdrop {
 
 .kind-column {
   color: var(--syn-comment);
-}
-
-.cat .tree {
-  padding-top: 4px;
 }
 
 /* --depth indents a row; the gradient draws one guide line per level. */
@@ -967,10 +948,6 @@ dialog::backdrop {
   padding-left: 6px;
 }
 
-.tree-row:hover .tree-main:has(+ .tree-insert) {
-  padding-right: 34px;
-}
-
 .tree-chev {
   flex: none;
   width: 14px;
@@ -982,15 +959,202 @@ dialog::backdrop {
   transform: rotate(90deg);
 }
 
-.tree-insert {
+.cat-tip {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+
+.side-body.cat > .cat-tip {
+  border-top: 1px solid var(--border);
+}
+
+.cat-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.cat-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.cat-legend .icon {
+  width: 11px;
+  height: 11px;
+}
+
+.cat-legend .cat-legend-sep {
+  opacity: 0.5;
+}
+
+/* Sections: Favorites and the full list. Their headings stay pinned while scrolling. */
+.cat .tree {
+  --row-h: 26px;
+  padding-top: 0;
+}
+
+.cat-section + .cat-section {
+  margin-top: 6px;
+}
+
+.cat-section-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  height: var(--row-h);
+  padding-right: 6px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cat-section + .cat-section .cat-section-head {
+  border-top: 1px solid var(--border);
+}
+
+.cat-section-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cat-section-toggle:hover {
+  color: var(--text);
+}
+
+.cat-section-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 16px;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.cat-section > ul {
+  padding-top: 2px;
+}
+
+.icon-btn.small {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+}
+
+.kind-star,
+.inline-star {
+  color: var(--star);
+}
+
+.kind-star {
+  fill: currentColor;
+}
+
+.inline-star {
+  vertical-align: -2px;
+}
+
+/* Rows: fixed height so open parents can stack as pinned headers. */
+.cat .tree-row {
+  height: var(--row-h);
+}
+
+.cat .tree-row.stuck {
+  position: sticky;
+  top: calc((var(--depth) + 1) * var(--row-h));
+  z-index: calc(5 - var(--depth));
+  background-color: var(--surface);
+}
+
+.cat .tree-row.stuck:hover {
+  background-color: var(--surface-2);
+}
+
+.lvl-catalog .tree-name {
+  font-weight: 600;
+}
+
+.lvl-schema .tree-name {
+  font-weight: 500;
+}
+
+.lvl-column .tree-main {
+  font-size: 12.5px;
+}
+
+.tree-parent {
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.tree-sep {
+  margin: 0 3px;
+  color: var(--text-2);
+  opacity: 0.6;
+}
+
+.tree-count {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-hint + .tree-count {
+  margin-left: 4px;
+}
+
+.tree-row:hover .tree-count {
+  background: var(--surface);
+}
+
+.tree-actions {
   position: absolute;
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+}
+
+.tree-act {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 22px;
+  width: 22px;
+  height: 20px;
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--surface);
@@ -999,20 +1163,55 @@ dialog::backdrop {
   opacity: 0;
 }
 
-.tree-row:hover .tree-insert,
-.tree-insert:focus-visible {
+.tree-row:hover .tree-act,
+.tree-act:focus-visible,
+.tree-act.star.on {
   opacity: 1;
 }
 
-.tree-insert:hover {
+.tree-act:hover {
   color: var(--text);
   border-color: var(--text-2);
 }
 
-.cat-tip {
-  margin: auto 0 0;
-  padding: 10px 10px 0;
-  font-size: 11.5px;
+.tree-act.star:hover,
+.tree-act.star.on {
+  color: var(--star);
+}
+
+.tree-act.star.on {
+  border-color: transparent;
+  background: transparent;
+}
+
+.tree-act.star.on svg {
+  fill: currentColor;
+}
+
+.tree-row:hover .tree-act.star.on {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+/* Leave room for the action buttons so names never run under them. */
+.tree-row:has(.star.on) .tree-main {
+  padding-right: 32px;
+}
+
+.tree-row:hover .tree-main {
+  padding-right: calc(8px + var(--actions, 0) * 24px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tree-act.star.on svg {
+    animation: star-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+}
+
+@keyframes star-pop {
+  from {
+    transform: scale(0.4) rotate(-30deg);
+  }
 }
 
 .cat-picker {

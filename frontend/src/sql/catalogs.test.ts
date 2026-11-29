@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { matches, pickCurrent, shownCatalogs } from "./catalogs.ts";
+import { isFavorite, matches, pickCurrent, shownCatalogs, toggleFavorite } from "./catalogs.ts";
 
 const all = ["hive_metastore", "main", "samples", "sandbox", "system"];
 
@@ -27,4 +27,20 @@ test("matching ignores case and surrounding space", () => {
   assert.ok(matches("Orders_Daily", " orders "));
   assert.ok(matches("anything", ""));
   assert.ok(!matches("customers", "ord"));
+});
+
+test("favorites toggle on and off and stay sorted", () => {
+  let favs = toggleFavorite([], "sandbox");
+  favs = toggleFavorite(favs, "main", "sales");
+  favs = toggleFavorite(favs, "main");
+  assert.deepEqual(favs, [{ catalog: "main" }, { catalog: "main", schema: "sales" }, { catalog: "sandbox" }]);
+  assert.ok(isFavorite(favs, "main"));
+  assert.ok(isFavorite(favs, "main", "sales"));
+  assert.ok(!isFavorite(favs, "sandbox", "sales"));
+  favs = toggleFavorite(favs, "main");
+  assert.deepEqual(favs, [{ catalog: "main", schema: "sales" }, { catalog: "sandbox" }]);
+});
+
+test("a pinned schema does not count as its catalog being pinned", () => {
+  assert.ok(!isFavorite([{ catalog: "main", schema: "sales" }], "main"));
 });

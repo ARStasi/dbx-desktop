@@ -150,3 +150,27 @@ func TestCatalogPrefs(t *testing.T) {
 		t.Fatalf("after forget: %+v", got)
 	}
 }
+
+func TestVolumePrefs(t *testing.T) {
+	s := New(filepath.Join(t.TempDir(), "settings.json"))
+	if p, err := s.Volumes("dev"); err != nil || p.LastPath != "" || len(p.Bookmarks) != 0 {
+		t.Fatalf("empty: %+v %v", p, err)
+	}
+	want := VolumePrefs{
+		LastPath:  "/Volumes/main/raw/landing/2026",
+		Bookmarks: []string{"/Volumes/main/raw/landing"},
+	}
+	if err := s.SetVolumes("dev", want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Volumes("dev")
+	if err != nil || got.LastPath != want.LastPath || len(got.Bookmarks) != 1 || got.Bookmarks[0] != want.Bookmarks[0] {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	if err := s.Forget("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Volumes("dev"); got.LastPath != "" || len(got.Bookmarks) != 0 {
+		t.Fatalf("after forget: %+v", got)
+	}
+}

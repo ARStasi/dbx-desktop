@@ -304,6 +304,9 @@ func (s *SQLService) CatalogPrefs(profile string) (settings.CatalogPrefs, error)
 	if p.Visible == nil {
 		p.Visible = []string{}
 	}
+	if p.Favorites == nil {
+		p.Favorites = []settings.CatalogFavorite{}
+	}
 	return p, err
 }
 
@@ -321,7 +324,32 @@ func (s *SQLService) SaveCatalogPrefs(profile string, p settings.CatalogPrefs) e
 	sortFold(visible)
 	p.Visible = visible
 	p.Current = strings.TrimSpace(p.Current)
+	p.Favorites = cleanFavorites(p.Favorites)
 	return s.store.SetCatalogs(profile, p)
+}
+
+// cleanFavorites trims names, drops blanks and repeats, and sorts catalogs
+// before their schemas so the browser lists them in a stable order.
+func cleanFavorites(in []settings.CatalogFavorite) []settings.CatalogFavorite {
+	seen := map[settings.CatalogFavorite]bool{}
+	out := make([]settings.CatalogFavorite, 0, len(in))
+	for _, f := range in {
+		f.Catalog = strings.TrimSpace(f.Catalog)
+		f.Schema = strings.TrimSpace(f.Schema)
+		if f.Catalog == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if ca, cb := strings.ToLower(a.Catalog), strings.ToLower(b.Catalog); ca != cb {
+			return ca < cb
+		}
+		return strings.ToLower(a.Schema) < strings.ToLower(b.Schema)
+	})
+	return out
 }
 
 // ListSchemas returns the schema names in a catalog, sorted.

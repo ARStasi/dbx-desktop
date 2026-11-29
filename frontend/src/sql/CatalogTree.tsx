@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SQLService, type TableRef } from "../../bindings/dbx-desktop";
 import type { Column } from "../../bindings/dbx-desktop/internal/sqlexec/models";
 import { errorText } from "../lib";
-import { matches, pickCurrent, shownCatalogs } from "./catalogs";
+import { isFavorite, matches, pickCurrent, shownCatalogs, toggleFavorite, type Favorite } from "./catalogs";
 import { qualified, quoteIdent } from "./csv";
 
 type Load<T> = { state: "idle" | "loading" | "ready" | "error"; items: T[]; error: string };
@@ -10,7 +10,7 @@ type Load<T> = { state: "idle" | "loading" | "ready" | "error"; items: T[]; erro
 const idle = { state: "idle" as const, items: [], error: "" };
 const loading = { state: "loading" as const, items: [], error: "" };
 
-type Prefs = { visible: string[]; current: string };
+type Prefs = { visible: string[]; current: string; favorites: Favorite[] };
 
 // ---------- Icons ----------
 
@@ -24,7 +24,8 @@ type IconKind =
   | "insert"
   | "funnel"
   | "reload"
-  | "collapse";
+  | "collapse"
+  | "star";
 
 const paths: Record<IconKind, ReactNode> = {
   catalog: (
@@ -69,6 +70,7 @@ const paths: Record<IconKind, ReactNode> = {
     </>
   ),
   collapse: <path d="M4.5 2.5 8 5.5l3.5-3M4.5 13.5 8 10.5l3.5 3" />,
+  star: <path d="M8 1.9l1.85 3.8 4.15.6-3 2.95.7 4.15L8 11.45 4.3 13.4l.7-4.15-3-2.95 4.15-.6z" />,
 };
 
 function Icon(props: { kind: IconKind; className?: string }) {
@@ -92,26 +94,38 @@ function Icon(props: { kind: IconKind; className?: string }) {
 
 // ---------- Tree rows ----------
 
+type Level = "catalog" | "schema" | "table" | "column";
+
 function Row(props: {
   depth: number;
+  level: Level;
   icon: IconKind;
-  label: string;
+  label: ReactNode;
+  /** Plain name, for tooltips and accessible labels. */
+  name: string;
+  /** The full dotted path, shown on hover. */
+  path: string;
   hint?: string;
+  count?: number;
+  missing?: boolean;
   /** Present on nodes that have children. */
   open?: boolean;
   onToggle?: () => void;
   onInsert?: () => void;
   insertText?: string;
+  favorite?: { on: boolean; toggle: () => void };
   children?: ReactNode;
 }) {
   const expandable = props.onToggle !== undefined;
+  const actions = (props.onInsert && expandable ? 1 : 0) + (props.favorite ? 1 : 0);
+  const cls = ["tree-row", `lvl-${props.level}`, expandable && props.open ? "stuck" : ""].filter(Boolean).join(" ");
   return (
     <li role="treeitem" aria-expanded={expandable ? props.open : undefined}>
-      <div className="tree-row" style={{ ["--depth" as string]: props.depth }}>
+      <div className={cls} style={{ ["--depth" as string]: props.depth, ["--actions" as string]: actions }}>
         <button
           className="tree-main"
           onClick={expandable ? props.onToggle : props.onInsert}
-          title={expandable ? props.label : `Insert ${props.insertText ?? props.label}`}
+          title={expandable ? props.path : `Insert ${props.insertText ?? props.name}`}
         >
           {expandable ? (
             <Icon kind="chevron" className={props.open ? "tree-chev open" : "tree-chev"} />
@@ -120,17 +134,38 @@ function Row(props: {
           )}
           <Icon kind={props.icon} className={`kind-${props.icon}`} />
           <span className="tree-name">{props.label}</span>
+          {props.missing && <span className="tree-hint">not found</span>}
           {props.hint && <span className="tree-hint">{props.hint}</span>}
+          {props.count !== undefined && (
+            <span className="tree-count" aria-label={`${props.count} items`}>
+              {props.count}
+            </span>
+          )}
         </button>
-        {props.onInsert && expandable && (
-          <button
-            className="tree-insert"
-            aria-label={`Insert ${props.label}`}
-            title={`Insert ${props.insertText ?? props.label}`}
-            onClick={props.onInsert}
-          >
-            <Icon kind="insert" />
-          </button>
+        {actions > 0 && (
+          <span className="tree-actions">
+            {props.onInsert && expandable && (
+              <button
+                className="tree-act"
+                aria-label={`Insert ${props.name}`}
+                title={`Insert ${props.insertText ?? props.name}`}
+                onClick={props.onInsert}
+              >
+                <Icon kind="insert" />
+              </button>
+            )}
+            {props.favorite && (
+              <button
+                className={props.favorite.on ? "tree-act star on" : "tree-act star"}
+                aria-label={props.favorite.on ? `Unpin ${props.name} from favorites` : `Pin ${props.name} to favorites`}
+                aria-pressed={props.favorite.on}
+                title={props.favorite.on ? "Remove from favorites" : "Add to favorites"}
+                onClick={props.favorite.toggle}
+              >
+                <Icon kind="star" />
+              </button>
+            )}
+          </span>
         )}
       </div>
       {expandable && props.open && <ul role="group">{props.children}</ul>}
@@ -148,7 +183,7 @@ function Note(props: { depth: number; error?: boolean; children: ReactNode }) {
 
 function Status<T>(props: { load: Load<T> | undefined; depth: number; empty: string; onRetry: () => void }) {
   const load = props.load;
-  if (!load || load.state === "loading") return <Note depth={props.depth}>Loading…</Note>;
+  if (!load || load.state === "loading" || load.state === "idle") return <Note depth={props.depth}>Loading…</Note>;
   if (load.state === "error") {
     return (
       <Note depth={props.depth} error>
@@ -159,135 +194,8 @@ function Status<T>(props: { load: Load<T> | undefined; depth: number; empty: str
       </Note>
     );
   }
-  if (load.state === "ready" && load.items.length === 0) return <Note depth={props.depth}>{props.empty}</Note>;
+  if (load.items.length === 0) return <Note depth={props.depth}>{props.empty}</Note>;
   return null;
-}
-
-// ---------- One catalog ----------
-
-/** Schemas, tables and columns of one catalog, loaded as they are opened. */
-function CatalogBrowser(props: {
-  profile: string;
-  catalog: string;
-  filter: string;
-  collapseSignal: number;
-  onInsert: (text: string) => void;
-}) {
-  const { profile, catalog, filter } = props;
-  const [schemas, setSchemas] = useState<Load<string>>(loading);
-  const [tables, setTables] = useState<Record<string, Load<TableRef>>>({});
-  const [columns, setColumns] = useState<Record<string, Load<Column>>>({});
-  const [open, setOpen] = useState<Set<string>>(new Set());
-
-  const loadSchemas = useCallback(() => {
-    let live = true;
-    setSchemas(loading);
-    SQLService.ListSchemas(profile, catalog)
-      .then((items) => live && setSchemas({ state: "ready", items: items ?? [], error: "" }))
-      .catch((e) => live && setSchemas({ state: "error", items: [], error: errorText(e) }));
-    return () => {
-      live = false;
-    };
-  }, [profile, catalog]);
-
-  useEffect(loadSchemas, [loadSchemas]);
-  useEffect(() => setOpen(new Set()), [props.collapseSignal]);
-
-  const loadTables = (schema: string) => {
-    setTables((t) => ({ ...t, [schema]: loading }));
-    SQLService.ListTables(profile, catalog, schema)
-      .then((items) => setTables((t) => ({ ...t, [schema]: { state: "ready", items: items ?? [], error: "" } })))
-      .catch((e) => setTables((t) => ({ ...t, [schema]: { state: "error", items: [], error: errorText(e) } })));
-  };
-
-  const loadColumns = (full: string) => {
-    setColumns((c) => ({ ...c, [full]: loading }));
-    SQLService.TableColumns(profile, full)
-      .then((items) => setColumns((c) => ({ ...c, [full]: { state: "ready", items: items ?? [], error: "" } })))
-      .catch((e) => setColumns((c) => ({ ...c, [full]: { state: "error", items: [], error: errorText(e) } })));
-  };
-
-  const toggle = (key: string, load: Load<unknown> | undefined, fetch: () => void) => {
-    const next = new Set(open);
-    if (next.has(key)) {
-      next.delete(key);
-    } else {
-      next.add(key);
-      if (!load || load.state === "error") fetch();
-    }
-    setOpen(next);
-  };
-
-  const q = filter.trim();
-  const rows = schemas.items.flatMap((schema) => {
-    const tl = tables[schema];
-    const schemaHit = matches(schema, q);
-    const tableHits = tl?.items.filter((t) => matches(t.name, q)) ?? [];
-    if (!schemaHit && tableHits.length === 0) return [];
-    // A schema shown only because some of its tables match opens to show them.
-    const forced = q !== "" && !schemaHit;
-    return [{ schema, tl, open: open.has(schema) || forced, list: forced ? tableHits : (tl?.items ?? []) }];
-  });
-  const unsearched = q !== "" && schemas.items.some((s) => tables[s]?.state !== "ready");
-
-  return (
-    <ul className="tree" role="tree" aria-label={`Schemas in ${catalog}`}>
-      {schemas.state !== "ready" ? (
-        <Status load={schemas} depth={0} empty="" onRetry={loadSchemas} />
-      ) : schemas.items.length === 0 ? (
-        <Note depth={0}>No schemas you can see in this catalog.</Note>
-      ) : rows.length === 0 ? (
-        <Note depth={0}>Nothing matches “{q}”.</Note>
-      ) : null}
-      {rows.map(({ schema, tl, open: isOpen, list }) => (
-        <Row
-          key={schema}
-          depth={0}
-          icon="schema"
-          label={schema}
-          open={isOpen}
-          onToggle={() => toggle(schema, tl, () => loadTables(schema))}
-          onInsert={() => props.onInsert(qualified(catalog, schema))}
-          insertText={`${catalog}.${schema}`}
-        >
-          <Status load={tl} depth={1} empty="No tables." onRetry={() => loadTables(schema)} />
-          {list.map((t) => {
-            const full = [catalog, schema, t.name].join(".");
-            const cl = columns[full];
-            const isView = t.type === "VIEW" || t.type === "MATERIALIZED_VIEW";
-            return (
-              <Row
-                key={t.name}
-                depth={1}
-                icon={isView ? "view" : "table"}
-                label={t.name}
-                hint={t.type === "MATERIALIZED_VIEW" ? "mat. view" : isView ? "view" : undefined}
-                open={open.has(full)}
-                onToggle={() => toggle(full, cl, () => loadColumns(full))}
-                onInsert={() => props.onInsert(qualified(catalog, schema, t.name))}
-                insertText={full}
-              >
-                <Status load={cl} depth={2} empty="No columns." onRetry={() => loadColumns(full)} />
-                {cl?.items.map((c) => (
-                  <Row
-                    key={c.name}
-                    depth={2}
-                    icon="column"
-                    label={c.name}
-                    hint={c.type}
-                    onInsert={() => props.onInsert(quoteIdent(c.name))}
-                  />
-                ))}
-              </Row>
-            );
-          })}
-        </Row>
-      ))}
-      {unsearched && rows.length > 0 && (
-        <Note depth={0}>Tables are searched only in schemas you have opened.</Note>
-      )}
-    </ul>
-  );
 }
 
 // ---------- Choosing catalogs ----------
@@ -332,10 +240,10 @@ function CatalogPicker(props: {
   return (
     <div className="cat-picker">
       <div className="cat-picker-head">
-        <strong>Catalogs to show</strong>
-        <span className="muted">Saved for this workspace.</span>
+        <strong>Catalogs to list</strong>
+        <span className="muted">Saved for this workspace. Favorites are always shown.</span>
       </div>
-      <div className="cat-mode" role="radiogroup" aria-label="Catalogs to show">
+      <div className="cat-mode" role="radiogroup" aria-label="Catalogs to list">
         <label>
           <input type="radio" name="cat-mode" checked={!some} onChange={() => setSome(false)} />
           All catalogs
@@ -401,48 +309,333 @@ function CatalogPicker(props: {
   );
 }
 
+// ---------- The tree ----------
+
+type Section = "fav" | "all";
+type NodeKind = "c" | "s" | "t";
+
+const SEP = "\u0001";
+const pathKey = (...parts: string[]) => parts.join(SEP);
+/** Open state is kept per section, so expanding a favorite leaves the full list alone. */
+const nodeKey = (section: Section, kind: NodeKind, ...parts: string[]) => [section, kind, ...parts].join(SEP);
+
+const ready = <T,>(items: T[] | null | undefined): Load<T> => ({ state: "ready", items: items ?? [], error: "" });
+const failed = <T,>(e: unknown): Load<T> => ({ state: "error", items: [], error: errorText(e) });
+
+/** Everything the tree nodes read and do, shared by both sections. */
+type TreeCtx = {
+  schemas: Record<string, Load<string>>;
+  tables: Record<string, Load<TableRef>>;
+  columns: Record<string, Load<Column>>;
+  favorites: Favorite[];
+  isOpen: (key: string) => boolean;
+  toggle: (key: string) => void;
+  retry: (kind: NodeKind, ...parts: string[]) => void;
+  flipFavorite: (catalog: string, schema?: string) => void;
+  catalogExists: (catalog: string) => boolean | undefined;
+  insert: (text: string) => void;
+};
+
+function tablesMatching(t: TreeCtx, catalog: string, schema: string, q: string): TableRef[] {
+  return t.tables[pathKey(catalog, schema)]?.items.filter((x) => matches(x.name, q)) ?? [];
+}
+
+function schemaShown(t: TreeCtx, catalog: string, schema: string, q: string): boolean {
+  return matches(schema, q) || tablesMatching(t, catalog, schema, q).length > 0;
+}
+
+function catalogShown(t: TreeCtx, catalog: string, q: string): boolean {
+  return matches(catalog, q) || (t.schemas[catalog]?.items.some((s) => schemaShown(t, catalog, s, q)) ?? false);
+}
+
+function TableNode(props: { t: TreeCtx; section: Section; catalog: string; schema: string; table: TableRef; depth: number }) {
+  const { t, section, catalog, schema, table, depth } = props;
+  const key = nodeKey(section, "t", catalog, schema, table.name);
+  const cl = t.columns[pathKey(catalog, schema, table.name)];
+  const isView = table.type === "VIEW" || table.type === "MATERIALIZED_VIEW";
+  const full = [catalog, schema, table.name].join(".");
+  return (
+    <Row
+      depth={depth}
+      level="table"
+      icon={isView ? "view" : "table"}
+      label={table.name}
+      name={table.name}
+      path={full}
+      hint={table.type === "MATERIALIZED_VIEW" ? "mat. view" : isView ? "view" : undefined}
+      open={t.isOpen(key)}
+      onToggle={() => t.toggle(key)}
+      onInsert={() => t.insert(qualified(catalog, schema, table.name))}
+      insertText={full}
+    >
+      <Status load={cl} depth={depth + 1} empty="No columns." onRetry={() => t.retry("t", catalog, schema, table.name)} />
+      {cl?.items.map((c) => (
+        <Row
+          key={c.name}
+          depth={depth + 1}
+          level="column"
+          icon="column"
+          label={c.name}
+          name={c.name}
+          path={`${full}.${c.name}`}
+          hint={c.type}
+          onInsert={() => t.insert(quoteIdent(c.name))}
+        />
+      ))}
+    </Row>
+  );
+}
+
+function SchemaNode(props: {
+  t: TreeCtx;
+  section: Section;
+  catalog: string;
+  schema: string;
+  depth: number;
+  q: string;
+  /** Favorites show which catalog a pinned schema lives in. */
+  withCatalog?: boolean;
+}) {
+  const { t, section, catalog, schema, depth, q } = props;
+  const key = nodeKey(section, "s", catalog, schema);
+  const tl = t.tables[pathKey(catalog, schema)];
+  const self = matches(schema, q) || (!!props.withCatalog && matches(catalog, q));
+  // A schema shown only because some of its tables match opens to show them.
+  const forced = q !== "" && !self;
+  const list = forced ? tablesMatching(t, catalog, schema, q) : (tl?.items ?? []);
+  const sl = t.schemas[catalog];
+  return (
+    <Row
+      depth={depth}
+      level="schema"
+      icon="schema"
+      label={
+        props.withCatalog ? (
+          <>
+            <span className="tree-parent">{catalog}</span>
+            <span className="tree-sep">/</span>
+            {schema}
+          </>
+        ) : (
+          schema
+        )
+      }
+      name={`${catalog}.${schema}`}
+      path={`${catalog}.${schema}`}
+      count={tl?.state === "ready" ? tl.items.length : undefined}
+      missing={props.withCatalog && sl?.state === "ready" && !sl.items.includes(schema)}
+      open={t.isOpen(key) || forced}
+      onToggle={() => t.toggle(key)}
+      onInsert={() => t.insert(qualified(catalog, schema))}
+      insertText={`${catalog}.${schema}`}
+      favorite={{ on: isFavorite(t.favorites, catalog, schema), toggle: () => t.flipFavorite(catalog, schema) }}
+    >
+      <Status load={tl} depth={depth + 1} empty="No tables." onRetry={() => t.retry("s", catalog, schema)} />
+      {list.map((x) => (
+        <TableNode key={x.name} t={t} section={section} catalog={catalog} schema={schema} table={x} depth={depth + 1} />
+      ))}
+    </Row>
+  );
+}
+
+function CatalogNode(props: { t: TreeCtx; section: Section; catalog: string; depth: number; q: string }) {
+  const { t, section, catalog, depth, q } = props;
+  const key = nodeKey(section, "c", catalog);
+  const sl = t.schemas[catalog];
+  const self = matches(catalog, q);
+  const forced = q !== "" && !self;
+  // A matching catalog shows all of its schemas; otherwise only the ones that match.
+  const childQ = self ? "" : q;
+  const list = (sl?.items ?? []).filter((s) => schemaShown(t, catalog, s, childQ));
+  return (
+    <Row
+      depth={depth}
+      level="catalog"
+      icon="catalog"
+      label={catalog}
+      name={catalog}
+      path={catalog}
+      count={sl?.state === "ready" ? sl.items.length : undefined}
+      missing={t.catalogExists(catalog) === false}
+      open={t.isOpen(key) || forced}
+      onToggle={() => t.toggle(key)}
+      onInsert={() => t.insert(qualified(catalog))}
+      insertText={catalog}
+      favorite={{ on: isFavorite(t.favorites, catalog), toggle: () => t.flipFavorite(catalog) }}
+    >
+      <Status load={sl} depth={depth + 1} empty="No schemas you can see." onRetry={() => t.retry("c", catalog)} />
+      {list.map((s) => (
+        <SchemaNode key={s} t={t} section={section} catalog={catalog} schema={s} depth={depth + 1} q={childQ} />
+      ))}
+    </Row>
+  );
+}
+
+function SectionHead(props: {
+  title: string;
+  count?: string;
+  open: boolean;
+  onToggle: () => void;
+  icon?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="cat-section-head">
+      <button className="cat-section-toggle" aria-expanded={props.open} onClick={props.onToggle}>
+        <Icon kind="chevron" className={props.open ? "tree-chev open" : "tree-chev"} />
+        {props.icon}
+        <span>{props.title}</span>
+        {props.count && <span className="cat-section-count">{props.count}</span>}
+      </button>
+      {props.children}
+    </div>
+  );
+}
+
 // ---------- Panel ----------
 
-/** Unity Catalog browser: one catalog at a time, limited to the catalogs chosen for this workspace. */
+/**
+ * Unity Catalog browser: catalogs, schemas, tables and columns in one tree,
+ * with pinned favorites above the full list. Children load as they are opened.
+ */
 export function CatalogTree(props: { profile: string; onInsert: (text: string) => void }) {
   const { profile } = props;
   const [all, setAll] = useState<Load<string>>(idle);
-  const [prefs, setPrefs] = useState<Prefs>({ visible: [], current: "" });
+  const [prefs, setPrefs] = useState<Prefs>({ visible: [], current: "", favorites: [] });
   const [epoch, setEpoch] = useState(0);
+  const epochRef = useRef(0);
+  const primed = useRef(false);
   const [picking, setPicking] = useState(false);
   const [filter, setFilter] = useState("");
-  const [collapseSignal, setCollapseSignal] = useState(0);
+  const [schemas, setSchemas] = useState<Record<string, Load<string>>>({});
+  const [tables, setTables] = useState<Record<string, Load<TableRef>>>({});
+  const [columns, setColumns] = useState<Record<string, Load<Column>>>({});
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [sections, setSections] = useState<Record<Section, boolean>>({ fav: true, all: true });
 
   useEffect(() => {
     let live = true;
     setAll(loading);
-    const saved = SQLService.CatalogPrefs(profile).catch(() => ({ visible: [], current: "" }));
+    setSchemas({});
+    setTables({});
+    setColumns({});
+    const saved = SQLService.CatalogPrefs(profile).catch(() => ({ visible: [], current: "", favorites: [] }));
     Promise.all([SQLService.ListCatalogs(profile), saved])
       .then(([items, p]) => {
         if (!live) return;
-        setPrefs({ visible: p.visible ?? [], current: p.current ?? "" });
-        setAll({ state: "ready", items: items ?? [], error: "" });
+        const next: Prefs = {
+          visible: p.visible ?? [],
+          current: p.current ?? "",
+          favorites: (p.favorites ?? []).map((f) => (f.schema ? { catalog: f.catalog, schema: f.schema } : { catalog: f.catalog })),
+        };
+        setPrefs(next);
+        setAll(ready(items));
+        // On first load, open the catalog that was open last time.
+        if (!primed.current) {
+          primed.current = true;
+          const current = pickCurrent(shownCatalogs(items ?? [], next.visible), next.current);
+          if (current) setOpen(new Set([nodeKey("all", "c", current)]));
+        }
       })
-      .catch((e) => live && setAll({ state: "error", items: [], error: errorText(e) }));
+      .catch((e) => live && setAll(failed(e)));
     return () => {
       live = false;
     };
   }, [profile, epoch]);
 
-  const shown = shownCatalogs(all.items, prefs.visible);
-  const current = pickCurrent(shown, prefs.current);
-  const limited = prefs.visible.length > 0;
+  const fetchSchemas = useCallback(
+    (catalog: string) => {
+      const e = epochRef.current;
+      const set = (l: Load<string>) => e === epochRef.current && setSchemas((m) => ({ ...m, [catalog]: l }));
+      setSchemas((m) => ({ ...m, [catalog]: loading }));
+      SQLService.ListSchemas(profile, catalog).then((x) => set(ready(x)), (err) => set(failed(err)));
+    },
+    [profile],
+  );
+
+  const fetchTables = useCallback(
+    (catalog: string, schema: string) => {
+      const e = epochRef.current;
+      const k = pathKey(catalog, schema);
+      const set = (l: Load<TableRef>) => e === epochRef.current && setTables((m) => ({ ...m, [k]: l }));
+      setTables((m) => ({ ...m, [k]: loading }));
+      SQLService.ListTables(profile, catalog, schema).then((x) => set(ready(x)), (err) => set(failed(err)));
+    },
+    [profile],
+  );
+
+  const fetchColumns = useCallback(
+    (catalog: string, schema: string, table: string) => {
+      const e = epochRef.current;
+      const k = pathKey(catalog, schema, table);
+      const set = (l: Load<Column>) => e === epochRef.current && setColumns((m) => ({ ...m, [k]: l }));
+      setColumns((m) => ({ ...m, [k]: loading }));
+      SQLService.TableColumns(profile, [catalog, schema, table].join("."))
+        .then((x) => set(ready(x)), (err) => set(failed(err)));
+    },
+    [profile],
+  );
+
+  const fetchNode = useCallback(
+    (kind: NodeKind, parts: string[]) => {
+      if (kind === "c") fetchSchemas(parts[0]);
+      else if (kind === "s") fetchTables(parts[0], parts[1]);
+      else fetchColumns(parts[0], parts[1], parts[2]);
+    },
+    [fetchSchemas, fetchTables, fetchColumns],
+  );
+
+  const loadOf = (kind: NodeKind, parts: string[]): Load<unknown> | undefined =>
+    kind === "c" ? schemas[parts[0]] : kind === "s" ? tables[pathKey(...parts)] : columns[pathKey(...parts)];
+
+  // Whatever is open has its children loaded, including after a reload.
+  useEffect(() => {
+    for (const key of open) {
+      const [, kind, ...parts] = key.split(SEP) as [Section, NodeKind, ...string[]];
+      if (!loadOf(kind, parts)) fetchNode(kind, parts);
+    }
+  });
 
   const save = (next: Prefs) => {
+    const prev = prefs;
     setPrefs(next);
-    return SQLService.SaveCatalogPrefs(profile, next);
+    return SQLService.SaveCatalogPrefs(profile, next).catch((e) => {
+      setPrefs(prev);
+      throw e;
+    });
   };
 
-  // A filter typed for one catalog means nothing in the next.
-  useEffect(() => setFilter(""), [current]);
+  const reload = () => {
+    epochRef.current += 1;
+    setEpoch(epochRef.current);
+  };
 
-  const choose = (catalog: string) => {
-    save({ ...prefs, current: catalog }).catch(() => {});
+  const shown = shownCatalogs(all.items, prefs.visible);
+  const limited = prefs.visible.length > 0;
+  const q = filter.trim();
+
+  const t: TreeCtx = {
+    schemas,
+    tables,
+    columns,
+    favorites: prefs.favorites,
+    isOpen: (key) => open.has(key),
+    toggle: (key) => {
+      const [, kind, ...parts] = key.split(SEP) as [Section, NodeKind, ...string[]];
+      const opening = !open.has(key);
+      const next = new Set(open);
+      if (opening) next.add(key);
+      else next.delete(key);
+      setOpen(next);
+      if (opening && loadOf(kind, parts)?.state === "error") fetchNode(kind, parts);
+      if (opening && kind === "c" && parts[0] !== prefs.current) save({ ...prefs, current: parts[0] }).catch(() => {});
+    },
+    retry: (kind, ...parts) => fetchNode(kind, parts),
+    flipFavorite: (catalog, schema) => {
+      save({ ...prefs, favorites: toggleFavorite(prefs.favorites, catalog, schema) }).catch(() => {});
+    },
+    catalogExists: (catalog) => (all.state === "ready" ? all.items.includes(catalog) : undefined),
+    insert: props.onInsert,
   };
 
   if (picking && all.state === "ready") {
@@ -461,93 +654,156 @@ export function CatalogTree(props: { profile: string; onInsert: (text: string) =
     );
   }
 
+  const favs = prefs.favorites.filter((f) =>
+    f.schema
+      ? matches(f.catalog, q) || schemaShown(t, f.catalog, f.schema, q)
+      : catalogShown(t, f.catalog, q),
+  );
+  const listed = shown.filter((c) => catalogShown(t, c, q));
+  const unsearched = q !== "" && listed.length + favs.length > 0;
+
   return (
     <div className="side-body cat">
       <div className="cat-head">
         <div className="cat-row">
-          <label className="cat-select">
-            <Icon kind="catalog" className="kind-catalog" />
-            <select
-              aria-label="Catalog"
-              value={current}
-              onChange={(e) => choose(e.target.value)}
-              disabled={shown.length === 0}
-            >
-              {shown.length === 0 && <option value="">{all.state === "loading" ? "Loading…" : "No catalogs"}</option>}
-              {shown.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className={limited ? "icon-btn on" : "icon-btn"}
-            aria-label="Choose which catalogs to show"
-            title={
-              limited
-                ? `Showing ${shown.length} of ${all.items.length} catalogs. Choose which to show.`
-                : "Choose which catalogs to show"
-            }
-            onClick={() => setPicking(true)}
-            disabled={all.state !== "ready"}
-          >
-            <Icon kind="funnel" />
-          </button>
-        </div>
-        <div className="cat-row">
           <input
             className="input small"
             type="search"
-            placeholder="Filter schemas and tables"
-            aria-label="Filter schemas and tables"
+            placeholder="Filter catalogs, schemas, tables"
+            aria-label="Filter catalogs, schemas and tables"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && setFilter("")}
-            disabled={!current}
+            disabled={all.state !== "ready"}
           />
           <button
             className="icon-btn"
             aria-label="Collapse all"
             title="Collapse all"
-            onClick={() => setCollapseSignal((n) => n + 1)}
-            disabled={!current}
+            onClick={() => setOpen(new Set())}
+            disabled={open.size === 0}
           >
             <Icon kind="collapse" />
           </button>
-          <button className="icon-btn" aria-label="Reload" title="Reload" onClick={() => setEpoch((n) => n + 1)}>
+          <button className="icon-btn" aria-label="Reload" title="Reload" onClick={reload}>
             <Icon kind="reload" />
           </button>
         </div>
+        <div className="cat-legend" aria-hidden="true">
+          <span className="lvl-catalog">
+            <Icon kind="catalog" className="kind-catalog" />
+            Catalog
+          </span>
+          <span className="cat-legend-sep">›</span>
+          <span className="lvl-schema">
+            <Icon kind="schema" className="kind-schema" />
+            Schema
+          </span>
+          <span className="cat-legend-sep">›</span>
+          <span>
+            <Icon kind="table" className="kind-table" />
+            Table
+          </span>
+          <span className="cat-legend-sep">›</span>
+          <span>
+            <Icon kind="column" className="kind-column" />
+            Column
+          </span>
+        </div>
       </div>
-      {all.state === "error" ? (
-        <ul className="tree">
-          <Status load={all} depth={0} empty="" onRetry={() => setEpoch((n) => n + 1)} />
-        </ul>
-      ) : all.state === "ready" && all.items.length === 0 ? (
-        <ul className="tree">
-          <Note depth={0}>No catalogs you can see in this workspace.</Note>
-        </ul>
-      ) : all.state === "ready" && shown.length === 0 ? (
-        <ul className="tree">
-          <Note depth={0}>
-            None of the catalogs chosen for this workspace exist.{" "}
-            <button className="link" onClick={() => setPicking(true)}>
-              Choose catalogs
-            </button>
-          </Note>
-        </ul>
-      ) : current ? (
-        <CatalogBrowser
-          key={`${epoch}:${current}`}
-          profile={profile}
-          catalog={current}
-          filter={filter}
-          collapseSignal={collapseSignal}
-          onInsert={props.onInsert}
-        />
-      ) : null}
-      {current && <p className="cat-tip muted">Click a column, or the insert arrow on a row, to add its name.</p>}
+
+      <div className="cat-scroll">
+        {all.state === "error" ? (
+          <ul className="tree">
+            <Status load={all} depth={0} empty="" onRetry={reload} />
+          </ul>
+        ) : all.state !== "ready" ? (
+          <ul className="tree">
+            <Note depth={0}>Loading catalogs…</Note>
+          </ul>
+        ) : (
+          <ul className="tree" role="tree" aria-label="Unity Catalog">
+            <li className="cat-section fav" role="none">
+              <SectionHead
+                title="Favorites"
+                count={prefs.favorites.length ? String(prefs.favorites.length) : undefined}
+                open={sections.fav}
+                onToggle={() => setSections((s) => ({ ...s, fav: !s.fav }))}
+                icon={<Icon kind="star" className="kind-star" />}
+              />
+              {sections.fav && (
+                <ul role="group">
+                  {prefs.favorites.length === 0 ? (
+                    <Note depth={0}>
+                      Hover a catalog or schema and click <Icon kind="star" className="inline-star" /> to pin it here.
+                    </Note>
+                  ) : favs.length === 0 ? (
+                    <Note depth={0}>No favorites match “{q}”.</Note>
+                  ) : (
+                    favs.map((f) =>
+                      f.schema ? (
+                        <SchemaNode
+                          key={`${f.catalog}${SEP}${f.schema}`}
+                          t={t}
+                          section="fav"
+                          catalog={f.catalog}
+                          schema={f.schema}
+                          depth={0}
+                          q={q}
+                          withCatalog
+                        />
+                      ) : (
+                        <CatalogNode key={f.catalog} t={t} section="fav" catalog={f.catalog} depth={0} q={q} />
+                      ),
+                    )
+                  )}
+                </ul>
+              )}
+            </li>
+            <li className="cat-section" role="none">
+              <SectionHead
+                title={limited ? "Chosen catalogs" : "All catalogs"}
+                count={limited ? `${shown.length} of ${all.items.length}` : String(all.items.length)}
+                open={sections.all}
+                onToggle={() => setSections((s) => ({ ...s, all: !s.all }))}
+              >
+                <button
+                  className={limited ? "icon-btn small on" : "icon-btn small"}
+                  aria-label="Choose which catalogs to list"
+                  title={
+                    limited
+                      ? `Listing ${shown.length} of ${all.items.length} catalogs. Choose which to list.`
+                      : "Choose which catalogs to list"
+                  }
+                  onClick={() => setPicking(true)}
+                >
+                  <Icon kind="funnel" />
+                </button>
+              </SectionHead>
+              {sections.all && (
+                <ul role="group">
+                  {all.items.length === 0 ? (
+                    <Note depth={0}>No catalogs you can see in this workspace.</Note>
+                  ) : shown.length === 0 ? (
+                    <Note depth={0}>
+                      None of the catalogs chosen for this workspace exist.{" "}
+                      <button className="link" onClick={() => setPicking(true)}>
+                        Choose catalogs
+                      </button>
+                    </Note>
+                  ) : listed.length === 0 ? (
+                    <Note depth={0}>Nothing matches “{q}”.</Note>
+                  ) : (
+                    listed.map((c) => <CatalogNode key={c} t={t} section="all" catalog={c} depth={0} q={q} />)
+                  )}
+                </ul>
+              )}
+            </li>
+          </ul>
+        )}
+        {unsearched && <p className="cat-tip muted">Only catalogs and schemas you have opened are searched.</p>}
+      </div>
+      <p className="cat-tip muted">Click a column, or the insert arrow on a row, to add its name.</p>
     </div>
   );
 }

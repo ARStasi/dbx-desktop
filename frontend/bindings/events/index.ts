@@ -18,3 +18,8 @@ export const CompletionOpen = "completion-open";
  */
 export const FilesDropped = "files-dropped";
 
+/**
+ * Name of the custom event "volume-transfer".
+ */
+export const VolumeTransfer = "volume-transfer";
+

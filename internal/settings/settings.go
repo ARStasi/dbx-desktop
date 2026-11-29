@@ -43,6 +43,21 @@ type CatalogPrefs struct {
 	Visible []string `json:"visible,omitempty"`
 	// Current is the catalog that was open last.
 	Current string `json:"current,omitempty"`
+	// Favorites are the catalogs and schemas pinned to the top of the browser.
+	Favorites []CatalogFavorite `json:"favorites,omitempty"`
+}
+
+// CatalogFavorite is a pinned catalog, or a pinned schema when Schema is set.
+type CatalogFavorite struct {
+	Catalog string `json:"catalog"`
+	Schema  string `json:"schema,omitempty"`
+}
+
+// VolumePrefs remembers the volumes browser's last path and pinned folders for
+// one profile.
+type VolumePrefs struct {
+	LastPath  string   `json:"lastPath,omitempty"`
+	Bookmarks []string `json:"bookmarks,omitempty"`
 }
 
 // DesktopPrefs applies to the whole app, across workspaces.
@@ -60,6 +75,7 @@ type data struct {
 	SQL        map[string]SQLState      `json:"sql,omitempty"`
 	Catalogs   map[string]CatalogPrefs  `json:"catalogs,omitempty"`
 	Notebooks  map[string]NotebookState `json:"notebooks,omitempty"`
+	Volumes    map[string]VolumePrefs   `json:"volumes,omitempty"`
 	CloudWatch map[string][]string      `json:"cloudWatch,omitempty"`
 	Desktop    *DesktopPrefs            `json:"desktop,omitempty"`
 }
@@ -137,6 +153,7 @@ func (s *Store) read() (data, error) {
 		SQL:        map[string]SQLState{},
 		Catalogs:   map[string]CatalogPrefs{},
 		Notebooks:  map[string]NotebookState{},
+		Volumes:    map[string]VolumePrefs{},
 	}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -159,6 +176,9 @@ func (s *Store) read() (data, error) {
 	}
 	if d.Notebooks == nil {
 		d.Notebooks = map[string]NotebookState{}
+	}
+	if d.Volumes == nil {
+		d.Volumes = map[string]VolumePrefs{}
 	}
 	return d, nil
 }
@@ -225,6 +245,7 @@ func (s *Store) Forget(profile string) error {
 	delete(d.SQL, profile)
 	delete(d.Catalogs, profile)
 	delete(d.Notebooks, profile)
+	delete(d.Volumes, profile)
 	if d.Active == profile {
 		d.Active = ""
 	}
@@ -268,7 +289,7 @@ func (s *Store) SetCatalogs(profile string, p CatalogPrefs) error {
 	if err != nil {
 		return err
 	}
-	if len(p.Visible) == 0 && p.Current == "" {
+	if len(p.Visible) == 0 && p.Current == "" && len(p.Favorites) == 0 {
 		delete(d.Catalogs, profile)
 	} else {
 		d.Catalogs[profile] = p
@@ -294,5 +315,29 @@ func (s *Store) SetNotebooks(profile string, st NotebookState) error {
 		return err
 	}
 	d.Notebooks[profile] = st
+	return s.write(d)
+}
+
+// Volumes returns the saved volume browser preferences for a profile.
+func (s *Store) Volumes(profile string) (VolumePrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	return d.Volumes[profile], err
+}
+
+// SetVolumes saves the volume browser preferences for a profile.
+func (s *Store) SetVolumes(profile string, p VolumePrefs) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	if p.LastPath == "" && len(p.Bookmarks) == 0 {
+		delete(d.Volumes, profile)
+	} else {
+		d.Volumes[profile] = p
+	}
 	return s.write(d)
 }

@@ -7,11 +7,13 @@ import { Overview } from "./Overview";
 import { Profiles } from "./Profiles";
 import { NotebookView } from "./notebook/NotebookView";
 import { SqlView } from "./sql/SqlView";
+import { VolumesView } from "./volumes/VolumesView";
+import { Splash } from "./Splash";
 import { displayName, errorText, shortHost } from "./lib";
 import { CloudStatus, CloudStatusIndicator } from "./status/CloudStatus";
 import { useCloudStatus } from "./status/useCloudStatus";
 
-type View = "overview" | "sql" | "notebooks" | "profiles" | "status" | "settings";
+type View = "overview" | "sql" | "notebooks" | "volumes" | "profiles" | "status" | "settings";
 
 type Dialog =
   | { kind: "add" }
@@ -33,9 +35,13 @@ export default function App() {
   // The SQL view stays mounted once opened so results survive switching views.
   const [sqlOpened, setSqlOpened] = useState<string[]>([]);
   const [notebooksOpened, setNotebooksOpened] = useState<string[]>([]);
+  const [volumesOpened, setVolumesOpened] = useState<string[]>([]);
   const [completion, setCompletion] = useState<Completion | null>(null);
+  const [sqlDraft, setSqlDraft] = useState<{ id: string; profile: string; sql: string } | null>(null);
+  const [splash, setSplash] = useState(true);
   const openSQL = (profile: string) => setSqlOpened((xs) => xs.includes(profile) ? xs : [...xs, profile]);
   const openNotebooks = (profile: string) => setNotebooksOpened((xs) => xs.includes(profile) ? xs : [...xs, profile]);
+  const openVolumes = (profile: string) => setVolumesOpened((xs) => xs.includes(profile) ? xs : [...xs, profile]);
 
   const reload = useCallback(async () => {
     try {
@@ -86,6 +92,7 @@ export default function App() {
       // Keep the same view when changing workspaces, without discarding results.
       if (view === "sql") openSQL(ws.profile.name);
       if (view === "notebooks") openNotebooks(ws.profile.name);
+      if (view === "volumes") openVolumes(ws.profile.name);
     });
 
   const signIn = async (ws: Workspace, fn: (profile: string) => Promise<void>) => {
@@ -179,6 +186,16 @@ export default function App() {
                 >
                   Notebooks
                 </button>
+                <button
+                  role="tab"
+                  aria-selected={view === "volumes"}
+                  onClick={() => {
+                    openVolumes(active.profile.name);
+                    setView("volumes");
+                  }}
+                >
+                  Volumes
+                </button>
               </div>
             </>
           ) : (
@@ -190,8 +207,12 @@ export default function App() {
 
         {workspaces.filter((ws) => sqlOpened.includes(ws.profile.name)).map((ws) => (
           <div key={`${ws.profile.name}:${authEpoch[ws.profile.name] ?? 0}`} className="content flush" hidden={view !== "sql" || !ws.active}>
-            <SqlView workspace={ws} visible={view === "sql" && ws.active}
-              openRequest={completion?.kind === "sql" && completion.profile === ws.profile.name ? completion : null} />
+            <SqlView
+              workspace={ws}
+              visible={view === "sql" && ws.active}
+              openRequest={completion?.kind === "sql" && completion.profile === ws.profile.name ? completion : null}
+              draftQuery={sqlDraft?.profile === ws.profile.name ? sqlDraft : null}
+            />
           </div>
         ))}
 
@@ -205,7 +226,21 @@ export default function App() {
           </div>
         ))}
 
-        <main className="content" hidden={(view === "sql" || view === "notebooks") && !!active}>
+        {workspaces.filter((ws) => volumesOpened.includes(ws.profile.name)).map((ws) => (
+          <div key={`${ws.profile.name}:${authEpoch[ws.profile.name] ?? 0}`} className="content flush" hidden={view !== "volumes" || !ws.active}>
+            <VolumesView
+              workspace={ws}
+              visible={view === "volumes" && ws.active}
+              onOpenInSQL={(sql) => {
+                openSQL(ws.profile.name);
+                setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
+                setView("sql");
+              }}
+            />
+          </div>
+        ))}
+
+        <main className="content" hidden={(view === "sql" || view === "notebooks" || view === "volumes") && !!active}>
           {cli && !cliReady && (
             <div className="page" style={{ marginBottom: 18 }}>
               <div className="notice" role="status">
@@ -304,6 +339,7 @@ export default function App() {
         />
       )}
       {dialog?.kind === "signing-in" && <SigningInDialog host={dialog.ws.profile.host} />}
+      {splash && <Splash ready={loaded} onDone={() => setSplash(false)} />}
     </div>
   );
 }

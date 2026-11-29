@@ -14,6 +14,7 @@ declare module "@wailsio/runtime" {
         interface CustomEvents {
             "completion-open": main$0.Completion;
             "files-dropped": string[] | null;
+            "volume-transfer": main$0.TransferProgress;
         }
     }
 }

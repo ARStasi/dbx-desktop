@@ -74,7 +74,12 @@ function Elapsed(props: { since: number }) {
   return <>{Math.floor((Date.now() - props.since) / 1000)} s</>;
 }
 
-export function SqlView(props: { workspace: Workspace; visible: boolean; openRequest?: Completion | null }) {
+export function SqlView(props: {
+  workspace: Workspace;
+  visible: boolean;
+  openRequest?: Completion | null;
+  draftQuery?: { id: string; sql: string } | null;
+}) {
   const ws = props.workspace;
   const profile = ws.profile.name;
 
@@ -258,6 +263,23 @@ export function SqlView(props: { workspace: Workspace; visible: boolean; openReq
   useEffect(() => {
     if (loaded && props.openRequest) openPath(props.openRequest.path);
   }, [loaded, props.openRequest, openPath]);
+
+  const handledDraftRef = useRef("");
+  useEffect(() => {
+    if (!loaded || !props.draftQuery || handledDraftRef.current === props.draftQuery.id) return;
+    handledDraftRef.current = props.draftQuery.id;
+    const sqlText = props.draftQuery.sql;
+    (async () => {
+      try {
+        const t = await SQLService.NewQueryFile(profile);
+        await SQLService.WriteQueryFile(t.file.path, sqlText);
+        setTabs((ts) => [...ts, { path: t.file.path, name: t.file.name, content: sqlText, dirty: false }]);
+        setActive(t.file.path);
+      } catch (e) {
+        setNotice(errorText(e));
+      }
+    })();
+  }, [loaded, props.draftQuery, profile]);
 
   const newTab = async () => {
     try {

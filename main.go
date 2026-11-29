@@ -17,6 +17,7 @@ func init() {
 	// Sent to the frontend with the paths of files dropped onto the window.
 	application.RegisterEvent[[]string]("files-dropped")
 	application.RegisterEvent[Completion]("completion-open")
+	application.RegisterEvent[TransferProgress]("volume-transfer")
 }
 
 func main() {
@@ -29,6 +30,10 @@ func main() {
 		log.Fatal(err)
 	}
 	notebooks, err := NewNotebookService(workspaces)
+	if err != nil {
+		log.Fatal(err)
+	}
+	volumes, err := NewVolumeService(workspaces)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -45,6 +50,7 @@ func main() {
 			application.NewService(workspaces),
 			application.NewService(sqlService),
 			application.NewService(notebooks),
+			application.NewService(volumes),
 			application.NewService(NewCloudStatusService(workspaces)),
 		},
 		Assets: application.AssetOptions{

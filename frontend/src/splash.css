@@ -1,0 +1,250 @@
+/* ---------- Launch intro ---------- */
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity 520ms ease, visibility 0s linear 520ms;
+}
+
+.splash.leaving {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.splash-glow {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 520px;
+  height: 520px;
+  margin: -260px 0 0 -260px;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--lava) 22%, transparent) 0%, transparent 65%);
+  animation: splash-glow 2.4s ease-in-out 0.6s infinite alternate both;
+}
+
+.splash-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  transition: transform 520ms cubic-bezier(0.5, 0, 0.75, 0);
+}
+
+.splash.leaving .splash-stage {
+  transform: translateY(-18px) scale(1.06);
+}
+
+.splash-logo {
+  position: relative;
+  width: 120px;
+  height: 120px;
+}
+
+.splash-logo svg {
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 12px 24px color-mix(in srgb, #c40012 35%, transparent));
+}
+
+.splash-tile {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation:
+    splash-pop 620ms cubic-bezier(0.34, 1.56, 0.64, 1) both,
+    splash-squash 260ms ease-out 1040ms;
+}
+
+.splash-layer {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: splash-drop 520ms cubic-bezier(0.3, 1.5, 0.6, 1) both;
+}
+
+.splash-layer.l1 {
+  animation-delay: 380ms;
+}
+
+.splash-layer.l2 {
+  animation-delay: 560ms;
+}
+
+.splash-layer.l3 {
+  animation-delay: 740ms;
+}
+
+.splash-shine {
+  transform: skewX(-18deg);
+  animation: splash-shine 900ms ease-in-out 1150ms both;
+}
+
+.splash-spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: var(--lava);
+  opacity: 0;
+  transform: rotate(var(--a)) translateY(0) scale(0.4);
+  animation: splash-spark 700ms cubic-bezier(0.2, 0.8, 0.3, 1) 1060ms both;
+}
+
+.splash-spark:nth-child(odd) {
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  background: #ff7b82;
+}
+
+.splash-name {
+  display: flex;
+  margin-top: 6px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.splash-name span {
+  display: inline-block;
+  animation: splash-rise 520ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  animation-delay: calc(900ms + var(--i) * 40ms);
+}
+
+.splash-tag {
+  font-size: 13px;
+  color: var(--text-2);
+  animation: splash-fade 600ms ease 1400ms both;
+}
+
+.splash-bar {
+  width: 140px;
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+  animation: splash-fade 400ms ease 1200ms both;
+}
+
+.splash-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transform-origin: left;
+  animation: splash-load 2.6s cubic-bezier(0.1, 0.6, 0.3, 1) 1200ms both;
+}
+
+.splash.ready .splash-bar span {
+  transform: scaleX(1);
+  transition: transform 300ms ease;
+  animation: none;
+}
+
+@keyframes splash-pop {
+  from {
+    transform: scale(0.2) rotate(-14deg);
+    opacity: 0;
+  }
+  60% {
+    opacity: 1;
+  }
+}
+
+@keyframes splash-squash {
+  40% {
+    transform: scale(1.06, 0.94);
+  }
+}
+
+@keyframes splash-drop {
+  from {
+    transform: translateY(-520px) scale(0.9);
+    opacity: 0;
+  }
+  45% {
+    opacity: 1;
+  }
+}
+
+@keyframes splash-shine {
+  from {
+    transform: translateX(0) skewX(-18deg);
+  }
+  to {
+    transform: translateX(2000px) skewX(-18deg);
+  }
+}
+
+@keyframes splash-spark {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(-30px) scale(0.4);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(-96px) scale(1);
+  }
+}
+
+@keyframes splash-rise {
+  from {
+    transform: translateY(14px) scale(0.8);
+    opacity: 0;
+  }
+}
+
+@keyframes splash-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes splash-load {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(0.85);
+  }
+}
+
+@keyframes splash-glow {
+  from {
+    transform: scale(0.85);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash *,
+  .splash-stage {
+    animation: none !important;
+    transition: none !important;
+  }
+  .splash-spark,
+  .splash-shine {
+    display: none;
+  }
+  .splash-bar span {
+    transform: scaleX(1);
+  }
+}

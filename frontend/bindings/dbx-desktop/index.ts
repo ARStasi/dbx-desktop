@@ -5,23 +5,27 @@ import * as CloudStatusService from "./cloudstatusservice.js";
 import * as DesktopService from "./desktopservice.js";
 import * as NotebookService from "./notebookservice.js";
 import * as SQLService from "./sqlservice.js";
+import * as VolumeService from "./volumeservice.js";
 import * as WorkspaceService from "./workspaceservice.js";
 export {
     CloudStatusService,
     DesktopService,
     NotebookService,
     SQLService,
+    VolumeService,
     WorkspaceService
 };
 
 export type {
     AppStatus,
+    BatchResult,
     CellRun,
     Cluster,
     Completion,
     DeleteResult,
     DesktopState,
     FailedRun,
+    LocalUploadPlan,
     NotebookTab,
     NotebookViewState,
     Overview,
@@ -32,6 +36,12 @@ export type {
     SQLWorkspaceState,
     ServerlessEnvironment,
     TableRef,
+    TransferProgress,
+    TransferSummary,
+    VolumeEntry,
+    VolumeItemRef,
+    VolumeState,
+    VolumeSummary,
     Warehouse,
     Workspace,
     WorkspaceItem,

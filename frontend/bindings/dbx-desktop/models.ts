@@ -27,6 +27,15 @@ export interface AppStatus {
 }
 
 /**
+ * BatchResult summarizes a multi-item volume operation (delete, move, copy).
+ */
+export interface BatchResult {
+    "succeeded": string[] | null;
+    "skipped": string[] | null;
+    "errors": string[] | null;
+}
+
+/**
  * CellRun is the result of running one cell.
  */
 export interface CellRun {
@@ -133,6 +142,16 @@ export interface FailedRun {
     "message": string;
     "endTime": number;
     "url": string;
+}
+
+/**
+ * LocalUploadPlan summarizes a local selection before uploading it to a volume.
+ */
+export interface LocalUploadPlan {
+    "fileCount": number;
+    "folderCount": number;
+    "totalBytes": number;
+    "conflicts": string[] | null;
 }
 
 /**
@@ -322,6 +341,90 @@ export interface TableRef {
     "name": string;
     "fullName": string;
     "type": string;
+}
+
+/**
+ * TransferProgress is emitted on the "volume-transfer" event while uploads,
+ * downloads, moves, copies, or recursive deletes run.
+ */
+export interface TransferProgress {
+    "id": string;
+
+    /**
+     * upload, download, move, copy, delete
+     */
+    "kind": string;
+    "profile": string;
+
+    /**
+     * running, done, failed, cancelled
+     */
+    "status": string;
+    "currentItem": string;
+    "filesDone": number;
+    "filesTotal": number;
+    "bytesDone": number;
+    "bytesTotal": number;
+    "destPath": string;
+    "error"?: string;
+}
+
+/**
+ * TransferSummary is returned when an upload or download completes.
+ */
+export interface TransferSummary {
+    "filesDone": number;
+    "skipped": number;
+    "bytesDone": number;
+    "localPath"?: string;
+    "errors": string[] | null;
+    "cancelled": boolean;
+}
+
+/**
+ * VolumeEntry is a file or folder inside a Unity Catalog volume directory.
+ */
+export interface VolumeEntry {
+    "path": string;
+    "name": string;
+    "isDir": boolean;
+    "size": number;
+    "modified": number;
+    "ext": string;
+}
+
+/**
+ * VolumeItemRef identifies a file or folder in a volume for batch actions.
+ */
+export interface VolumeItemRef {
+    "path": string;
+    "isDir": boolean;
+}
+
+/**
+ * VolumeState is the initial state loaded when opening the Volumes view.
+ */
+export interface VolumeState {
+    "lastPath": string;
+    "bookmarks": string[] | null;
+    "defaultVolume": string;
+    "catalogPrefs": settings$0.CatalogPrefs;
+}
+
+/**
+ * VolumeSummary describes one Unity Catalog volume.
+ */
+export interface VolumeSummary {
+    "name": string;
+    "catalog": string;
+    "schema": string;
+    "fullName": string;
+    "rootPath": string;
+    "type": string;
+    "comment": string;
+    "storageLocation": string;
+    "owner": string;
+    "updatedAt": number;
 }
 
 /**
