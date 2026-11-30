@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WorkspaceService, type Overview as OverviewData, type Workspace } from "../bindings/dbx-desktop";
+import { AccessCard } from "./access/AccessCard";
+import type { CapabilityState } from "./access/useCapabilities";
 import { displayName, errorText, openExternal, relativeTime, stateLabel } from "./lib";
 
 const REFRESH_MS = 60_000;
 
-export function Overview(props: { workspace: Workspace; onSignIn: (ws: Workspace) => void; authEpoch: number }) {
+export function Overview(props: {
+  workspace: Workspace;
+  onSignIn: (ws: Workspace) => void;
+  authEpoch: number;
+  capabilities: CapabilityState;
+}) {
   const ws = props.workspace;
   const profile = ws.profile.name;
   const [data, setData] = useState<OverviewData | null>(null);
@@ -154,6 +161,8 @@ export function Overview(props: { workspace: Workspace; onSignIn: (ws: Workspace
           </section>
         </div>
       )}
+
+      {data && !data.authError && <AccessCard state={props.capabilities} />}
     </div>
   );
 }

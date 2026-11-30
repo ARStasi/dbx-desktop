@@ -49,6 +49,7 @@ It is not a replica of the Databricks web UI. It covers a chosen set of features
 - The app talks only to the user's Databricks workspace hosts. No telemetry, no third-party network calls.
 - The app keeps no credential store of its own.
 - Refresh by polling about once a minute while the app is running. The app-wide "Keep running in system tray when closed" setting is on by default. Closing hides the existing window and preserves running work; turning it off makes closing quit. Quit always exits and ends notebook sessions. This supersedes the original no-background-process decision.
+- Features follow the signed-in user's access. The app checks each workspace and hides what the user cannot use, rather than showing it disabled, and explains why in one place. A failed check never hides core features.
 - Completion notifications are opt-in and require system permission. Notify when SQL statements or notebook run chains succeed or fail while the app is in the background. Cancellations stay silent. Clicking a notification opens its workspace and tab.
 
 ## v1 pillars, in build order
@@ -93,7 +94,7 @@ After pillars 1 and 2, the author uses the app for a week on the Windows work la
 ## Deferred
 
 - v1.1: run a local `.py` file or notebook as a one-time serverless job, with logs streamed back
-- v2, first item: cost, permissions and governance views built on system tables
+- v2, first item: cost, permissions and governance views built on system tables. Started early as Insights (cost, query performance, job reliability, audit); permissions views remain
 - SQL autocomplete, charts, query parameters
 - Excel import
 - Declarative Automation Bundles support

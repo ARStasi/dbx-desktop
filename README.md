@@ -62,6 +62,24 @@ Notebooks, for Python on all-purpose (data engineering) clusters or serverless c
 
 Serverless notebooks were tested end to end against the development workspace. Cluster notebooks were not: cells have only been tested against a simulated API, because the development workspace has no classic clusters. Before relying on it, check on a real cluster that `display()` returns tables, that plots come back, and how standard (shared) access mode behaves. See [notebook execution research](.wayfinder/research/notebook-execution.md).
 
+Access-aware features are built:
+
+- Each workspace is checked for what the signed-in user can actually do: who they are and their groups, whether Unity Catalog is enabled, how many SQL warehouses they can see, and which system tables they can query. The check uses metadata only (no warehouse is started), is reused for 15 minutes, and reruns after signing in again or from **Check again**
+- Features the user cannot use are hidden rather than shown disabled: the SQL tab needs a visible warehouse, Volumes needs Unity Catalog, and each Insights section needs its system tables. If a check fails for a transient reason, core features stay visible
+- The Overview's **Your access** card lists every feature, why any is hidden, and (under Details) the result for each system table, so a missing tab is never a mystery
+- A table the user can see only with BROWSE counts as unreadable. If a report is still refused at query time, the app hides what depends on that table without a recheck
+
+Insights, built on Unity Catalog system tables, is built:
+
+- **Cost** (`system.billing.usage`): daily usage stacked by product, the period total and daily average, and the top jobs, warehouses, pipelines, apps and notebooks. With `system.billing.list_prices` it shows list-price USD estimates; without it, DBUs
+- **Query performance** (`system.query.history`): statement count, failures, median and 95th-percentile duration, the slowest statements (with time queued for compute) and recent failures
+- **Job reliability** (`system.lakeflow.job_run_timeline`): runs, failures, failure rate, average and longest duration, and the last failure code per job. Job names come from `system.lakeflow.jobs` when readable
+- **Audit** (`system.access.audit`): permission, ACL and group changes, and requests refused with 401 or 403
+- Filters for 7, 30 or 90 days, this workspace or every workspace the user can read, and only their own activity. Reports run on a chosen warehouse, are cached until **Refresh**, and export to CSV
+- **Open in SQL** puts any report's statement, or a statement from the query lists, into a new scratchpad file to change and keep
+
+The Insights SQL was run against the development workspace's system tables. Restricted access was tested with unit tests only, because the development account is a workspace admin.
+
 Pillars 3 to 5 (file drop, jobs monitor, local projects) are not started.
 
 ## Requirements
@@ -98,6 +116,8 @@ DATABRICKS_CONFIG_FILE=/tmp/test.databrickscfg DBX_DESKTOP_CONFIG_DIR=/tmp/dbx-d
 | `internal/dbcfg` | Reads and writes `~/.databrickscfg`, with a `.bak` backup on every write |
 | `internal/dbcli` | Finds the Databricks CLI and runs its browser login |
 | `internal/settings` | App-only metadata (color, nickname, production flag, default volume), scratchpad state, and catalog browser choices |
+| `accessservice.go`, `internal/access` | What the signed-in user can use in each workspace, and which features to show |
+| `insightsservice.go`, `internal/insights` | The Insights reports and their SQL over system tables |
 | `sqlservice.go` | The service behind the SQL scratchpad |
 | `clients.go` | Per-profile Databricks API clients shared by the services |
 | `internal/sqlexec` | Runs one statement through the Statement Execution API |

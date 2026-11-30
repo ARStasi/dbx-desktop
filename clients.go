@@ -23,6 +23,7 @@ type apiClients struct {
 	jobs       *jobs.JobsAPI
 	warehouses *sql.WarehousesAPI
 	catalogs   *catalog.CatalogsAPI
+	metastores *catalog.MetastoresAPI
 	schemas    *catalog.SchemasAPI
 	tables     *catalog.TablesAPI
 	volumes    *catalog.VolumesAPI
@@ -68,6 +69,7 @@ func (p *clientPool) get(profile string) (*apiClients, error) {
 		jobs:       jobs.NewJobs(api),
 		warehouses: sql.NewWarehouses(api),
 		catalogs:   catalog.NewCatalogs(api),
+		metastores: catalog.NewMetastores(api),
 		schemas:    catalog.NewSchemas(api),
 		tables:     catalog.NewTables(api),
 		volumes:    catalog.NewVolumes(api),

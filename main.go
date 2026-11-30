@@ -37,6 +37,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	accessService := NewAccessService(workspaces)
 	desktop, err := NewDesktopService(workspaces.store)
 	if err != nil {
 		log.Fatal(err)
@@ -52,6 +53,8 @@ func main() {
 			application.NewService(notebooks),
 			application.NewService(volumes),
 			application.NewService(NewCloudStatusService(workspaces)),
+			application.NewService(accessService),
+			application.NewService(NewInsightsService(workspaces, accessService)),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

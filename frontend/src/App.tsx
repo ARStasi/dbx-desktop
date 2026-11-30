@@ -8,12 +8,17 @@ import { Profiles } from "./Profiles";
 import { NotebookView } from "./notebook/NotebookView";
 import { SqlView } from "./sql/SqlView";
 import { VolumesView } from "./volumes/VolumesView";
+import { InsightsView } from "./insights/InsightsView";
+import { useCapabilities } from "./access/useCapabilities";
 import { Splash } from "./Splash";
 import { displayName, errorText, shortHost } from "./lib";
 import { CloudStatus, CloudStatusIndicator } from "./status/CloudStatus";
 import { useCloudStatus } from "./status/useCloudStatus";
 
-type View = "overview" | "sql" | "notebooks" | "volumes" | "profiles" | "status" | "settings";
+type View = "overview" | "sql" | "notebooks" | "volumes" | "insights" | "profiles" | "status" | "settings";
+
+// Views that fill the content area and stay mounted per workspace.
+const flushViews: View[] = ["sql", "notebooks", "volumes", "insights"];
 
 type Dialog =
   | { kind: "add" }
@@ -107,6 +112,18 @@ export default function App() {
   const palette = status?.palette ?? [];
   const selectable = workspaces.filter((w) => !w.profile.isAccount);
   const active = workspaces.find((w) => w.active);
+  const capabilities = useCapabilities(active?.profile.name, active ? authEpoch[active.profile.name] ?? 0 : 0);
+  const { has } = capabilities;
+  const canSQL = has("sql");
+  const canVolumes = has("volumes");
+  const canInsights = has("insights", true);
+
+  // Leave a view the user turns out not to have access to.
+  useEffect(() => {
+    if ((view === "sql" && !canSQL) || (view === "volumes" && !canVolumes) || (view === "insights" && !canInsights)) {
+      setView("overview");
+    }
+  }, [view, canSQL, canVolumes, canInsights]);
   const closeAndReload = () => {
     setDialog(null);
     reload();
@@ -166,16 +183,18 @@ export default function App() {
                 <button role="tab" aria-selected={view === "overview"} onClick={() => setView("overview")}>
                   Overview
                 </button>
-                <button
-                  role="tab"
-                  aria-selected={view === "sql"}
-                  onClick={() => {
-                    openSQL(active.profile.name);
-                    setView("sql");
-                  }}
-                >
-                  SQL
-                </button>
+                {canSQL && (
+                  <button
+                    role="tab"
+                    aria-selected={view === "sql"}
+                    onClick={() => {
+                      openSQL(active.profile.name);
+                      setView("sql");
+                    }}
+                  >
+                    SQL
+                  </button>
+                )}
                 <button
                   role="tab"
                   aria-selected={view === "notebooks"}
@@ -186,16 +205,23 @@ export default function App() {
                 >
                   Notebooks
                 </button>
-                <button
-                  role="tab"
-                  aria-selected={view === "volumes"}
-                  onClick={() => {
-                    openVolumes(active.profile.name);
-                    setView("volumes");
-                  }}
-                >
-                  Volumes
-                </button>
+                {canVolumes && (
+                  <button
+                    role="tab"
+                    aria-selected={view === "volumes"}
+                    onClick={() => {
+                      openVolumes(active.profile.name);
+                      setView("volumes");
+                    }}
+                  >
+                    Volumes
+                  </button>
+                )}
+                {canInsights && (
+                  <button role="tab" aria-selected={view === "insights"} onClick={() => setView("insights")}>
+                    Insights
+                  </button>
+                )}
               </div>
             </>
           ) : (
@@ -240,7 +266,22 @@ export default function App() {
           </div>
         ))}
 
-        <main className="content" hidden={(view === "sql" || view === "notebooks" || view === "volumes") && !!active}>
+        {active && view === "insights" && canInsights && (
+          <div key={`${active.profile.name}:${authEpoch[active.profile.name] ?? 0}`} className="content flush">
+            <InsightsView
+              workspace={active}
+              capabilities={capabilities}
+              visible
+              onOpenInSQL={(sql) => {
+                openSQL(active.profile.name);
+                setSqlDraft({ id: crypto.randomUUID(), profile: active.profile.name, sql });
+                setView("sql");
+              }}
+            />
+          </div>
+        )}
+
+        <main className="content" hidden={flushViews.includes(view) && !!active}>
           {cli && !cliReady && (
             <div className="page" style={{ marginBottom: 18 }}>
               <div className="notice" role="status">
@@ -295,6 +336,7 @@ export default function App() {
               key={active.profile.name}
               workspace={active}
               authEpoch={authEpoch[active.profile.name] ?? 0}
+              capabilities={capabilities}
               onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
             />
           ) : loaded && !active ? (

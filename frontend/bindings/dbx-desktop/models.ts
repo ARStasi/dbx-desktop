@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as access$0 from "./internal/access/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as dbcfg$0 from "./internal/dbcfg/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -16,6 +19,9 @@ import * as queries$0 from "./internal/queries/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as settings$0 from "./internal/settings/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as sqlexec$0 from "./internal/sqlexec/models.js";
 
 /**
  * AppStatus is what the UI needs before it can do anything else.
@@ -33,6 +39,37 @@ export interface BatchResult {
     "succeeded": string[] | null;
     "skipped": string[] | null;
     "errors": string[] | null;
+}
+
+/**
+ * Capabilities is what the signed-in user can do in one workspace. The UI
+ * shows only the features listed as available.
+ */
+export interface Capabilities {
+    "profile": string;
+    "user": string;
+    "displayName": string;
+
+    /**
+     * AuthError is set when the workspace could not be reached. Features are
+     * then reported as available so nothing disappears on a network blip.
+     */
+    "authError": string;
+    "workspaceId": string;
+    "admin": boolean;
+    "groups": string[] | null;
+    "entitlements": string[] | null;
+    "unityCatalog": access$0.Level;
+    "metastore": string;
+
+    /**
+     * Warehouses is how many SQL warehouses the user can see, or -1 when
+     * the list could not be fetched.
+     */
+    "warehouses": number;
+    "systemTables": access$0.Table[] | null;
+    "features": access$0.Feature[] | null;
+    "checkedAt": number;
 }
 
 /**
@@ -142,6 +179,35 @@ export interface FailedRun {
     "message": string;
     "endTime": number;
     "url": string;
+}
+
+/**
+ * InsightParams is what the user chooses in the Insights view.
+ */
+export interface InsightParams {
+    "days": number;
+
+    /**
+     * AllWorkspaces includes every workspace whose system table rows the
+     * user can read, instead of only the active one.
+     */
+    "allWorkspaces": boolean;
+    "mine": boolean;
+}
+
+/**
+ * InsightResult is one report's statement and outcome.
+ */
+export interface InsightResult {
+    "id": string;
+    "sql": string;
+    "result": sqlexec$0.Result;
+
+    /**
+     * AccessChanged is set when the report failed for lack of access and
+     * the app now hides what depends on it. The UI reloads capabilities.
+     */
+    "accessChanged": boolean;
 }
 
 /**
