@@ -13,3 +13,7 @@ build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
 !.env.example
 .databrickscfg
 .databricks/
+
+# Local tool files
+/.wayfinder/
+/.impeccable/
