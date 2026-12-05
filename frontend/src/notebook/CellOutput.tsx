@@ -8,8 +8,10 @@ export interface CellRunState {
   /** queued: waiting for an earlier cell; running; or done with a result. */
   phase: "queued" | "running" | "done";
   startedAt: number;
-  /** The cluster the run was sent to, so old output says where it came from. */
+  /** The compute the run was sent to, so old output says where it came from. */
   clusterName: string;
+  /** Live progress while running (e.g. starting a cluster or preparing serverless). */
+  status?: string;
   result?: CellRun;
 }
 
@@ -46,7 +48,7 @@ export function CellOutput(props: { run: CellRunState; onCancel: () => void }) {
       <div className="cell-out cell-meta">
         <span className="spinner" aria-hidden="true" />
         <span>
-          Running on {run.clusterName} · <Elapsed since={run.startedAt} />
+          {run.status || `Running on ${run.clusterName}`} · <Elapsed since={run.startedAt} />
         </span>
         <button className="link" onClick={props.onCancel}>
           Cancel

@@ -29,6 +29,31 @@ tasks:
     cmds:
       - task: "{{.GOOS}}:package"
 
+  package:mac:
+    summary: Builds a universal macOS .app bundle and .dmg installer
+    cmds:
+      - task: darwin:package:dmg:universal
+
+  package:windows:
+    summary: Builds Windows NSIS installers (amd64 and arm64)
+    cmds:
+      - task: windows:package
+        vars:
+          ARCH: amd64
+          INSTALL_SCOPE: '{{.INSTALL_SCOPE | default "machine"}}'
+      - task: windows:package
+        vars:
+          ARCH: arm64
+          INSTALL_SCOPE: '{{.INSTALL_SCOPE | default "machine"}}'
+
+  package:all:
+    summary: Builds macOS .dmg and Windows NSIS installers
+    cmds:
+      - task: package:mac
+      - task: package:windows
+        vars:
+          INSTALL_SCOPE: '{{.INSTALL_SCOPE | default "machine"}}'
+
   run:
     summary: Runs the application
     cmds:

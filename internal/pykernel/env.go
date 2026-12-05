@@ -11,47 +11,53 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
-// Serverless environment versions and the Databricks Connect release and
-// Python version each needs, from Databricks' compatibility table.
-var connectFor = map[int]struct {
-	Spec   string
-	Python string
-}{
-	2: {"databricks-connect>=15.4.10,<16", "3.11"},
-	3: {"databricks-connect>=16.4.1,<17", "3.12"},
-	4: {"databricks-connect>=17.3,<17.4", "3.12"},
-	5: {"databricks-connect>=18.0,<18.4", "3.12"},
-}
-
-// DefaultVersion is the serverless environment version used unless the user
-// picks another.
+// DefaultVersion is the managed serverless environment version used by the app.
+// Kept as a numbered directory (serverless-v4) so existing setups on disk are
+// reused without re-downloading.
 const DefaultVersion = 4
 
-// Versions lists the serverless environment versions the app can set up.
-func Versions() []int { return []int{3, 4, 5, 2} }
+// Serverless runtime requirements from Databricks' compatibility table.
+const (
+	defaultConnectSpec = "databricks-connect>=17.3,<17.4"
+	defaultPythonMinor = "3.12"
+)
 
-// Supported reports whether v is a serverless environment version the app
-// knows how to set up.
-func Supported(v int) bool {
-	_, ok := connectFor[v]
-	return ok
+// MissingToolError means neither uv nor a compatible system Python is installed
+// to create the local serverless runtime.
+type MissingToolError struct {
+	Python      string
+	InstallHelp []string
 }
 
-// Env is a local Python environment for one serverless environment version.
+func (e *MissingToolError) Error() string {
+	return fmt.Sprintf("Serverless compute needs uv (or Python %s) installed on this computer.", e.Python)
+}
+
+// Detail returns human-readable installation commands for the current OS.
+func (e *MissingToolError) Detail() string {
+	var b strings.Builder
+	b.WriteString("Install uv with one of these commands, then run the cell again:\n")
+	for _, cmd := range e.InstallHelp {
+		b.WriteString("  ")
+		b.WriteString(cmd)
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// Env is the managed local Python environment for serverless compute.
 type Env struct {
-	Version int    `json:"version"`
-	Dir     string `json:"dir"`
+	Dir string `json:"dir"`
 	// Ready is true once the environment has been set up.
 	Ready bool `json:"ready"`
 	// Python and Connect are the installed versions, when Ready.
 	Python  string `json:"python"`
 	Connect string `json:"connect"`
-	// UV is the uv executable used to set it up, or "" when uv is missing.
+	// UV is the uv executable when available, or "".
 	UV string `json:"uv"`
-	// InstallUV holds commands that install uv on this system.
-	InstallUV []string `json:"installUv"`
 }
 
 type marker struct {
@@ -60,9 +66,9 @@ type marker struct {
 	Connect string `json:"connect"`
 }
 
-// EnvDir is where the environment for version v lives under root.
-func EnvDir(root string, v int) string {
-	return filepath.Join(root, fmt.Sprintf("serverless-v%d", v))
+// EnvDir is where the managed serverless environment lives under root.
+func EnvDir(root string) string {
+	return filepath.Join(root, fmt.Sprintf("serverless-v%d", DefaultVersion))
 }
 
 // PythonPath is the interpreter inside an environment folder.
@@ -75,16 +81,16 @@ func PythonPath(dir string) string {
 
 func markerPath(dir string) string { return filepath.Join(dir, "dbx-desktop.json") }
 
-// Status describes the environment for version v under root.
-func Status(root string, v int) Env {
-	dir := EnvDir(root, v)
-	e := Env{Version: v, Dir: dir, UV: FindUV(), InstallUV: installHelp()}
+// Status describes the managed serverless environment under root.
+func Status(root string) Env {
+	dir := EnvDir(root)
+	e := Env{Dir: dir, UV: FindUV()}
 	b, err := os.ReadFile(markerPath(dir))
 	if err != nil {
 		return e
 	}
 	var m marker
-	if json.Unmarshal(b, &m) != nil || m.Spec != connectFor[v].Spec {
+	if json.Unmarshal(b, &m) != nil || m.Spec != defaultConnectSpec {
 		return e
 	}
 	if _, err := os.Stat(PythonPath(dir)); err != nil {
@@ -118,6 +124,62 @@ func FindUV() string {
 	return ""
 }
 
+type pythonCmd struct {
+	exe  string
+	args []string
+}
+
+// findSystemPython locates an installed Python matching minor (e.g. "3.12")
+// that includes the standard venv module, as a fallback when uv is not installed.
+func findSystemPython(minor string) (pythonCmd, bool) {
+	var candidates []pythonCmd
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates,
+			pythonCmd{exe: "py", args: []string{"-" + minor}},
+			pythonCmd{exe: "python" + minor},
+			pythonCmd{exe: "python"},
+			pythonCmd{exe: "python3"},
+		)
+	} else {
+		candidates = append(candidates,
+			pythonCmd{exe: "python" + minor},
+			pythonCmd{exe: "python3"},
+			pythonCmd{exe: "python"},
+			pythonCmd{exe: "/opt/homebrew/bin/python" + minor},
+			pythonCmd{exe: "/usr/local/bin/python" + minor},
+			pythonCmd{exe: "/Library/Frameworks/Python.framework/Versions/" + minor + "/bin/python" + minor},
+		)
+	}
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		exe := c.exe
+		if !filepath.IsAbs(exe) {
+			p, err := exec.LookPath(exe)
+			if err != nil {
+				continue
+			}
+			exe = p
+		} else if st, err := os.Stat(exe); err != nil || st.IsDir() {
+			continue
+		}
+		key := exe + "\x00" + strings.Join(c.args, "\x00")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		args := append(append([]string(nil), c.args...), "-c", "import sys, venv; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+		cmd := exec.CommandContext(ctx, exe, args...)
+		hideWindow(cmd)
+		out, err := cmd.Output()
+		cancel()
+		if err == nil && strings.TrimSpace(string(out)) == minor {
+			return pythonCmd{exe: exe, args: c.args}, true
+		}
+	}
+	return pythonCmd{}, false
+}
+
 func installHelp() []string {
 	if runtime.GOOS == "windows" {
 		return []string{
@@ -128,56 +190,64 @@ func installHelp() []string {
 	return []string{"brew install uv", "curl -LsSf https://astral.sh/uv/install.sh | sh"}
 }
 
-// SetUp creates the environment for version v under root with uv: a
-// virtual environment on the matching Python, with databricks-connect and
-// matplotlib. uv downloads Python when it is not installed.
-func SetUp(ctx context.Context, root string, v int) (Env, error) {
-	c, ok := connectFor[v]
-	if !ok {
-		return Env{}, fmt.Errorf("serverless environment version %d is not supported", v)
-	}
-	uv := FindUV()
-	if uv == "" {
-		return Status(root, v), errors.New("uv is not installed")
-	}
-	dir := EnvDir(root, v)
+// SetUp creates the managed serverless environment under root: a virtual
+// environment on the matching Python, with databricks-connect and matplotlib.
+// It uses uv when available (downloading Python automatically if needed), and
+// falls back to a compatible system Python otherwise.
+func SetUp(ctx context.Context, root string) (Env, error) {
+	dir := EnvDir(root)
 	_ = os.Remove(markerPath(dir))
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		return Status(root, v), err
-	}
-	if _, err := runUV(ctx, uv, "venv", "--python", c.Python, "--allow-existing", dir); err != nil {
-		return Status(root, v), err
+		return Status(root), err
 	}
 	py := PythonPath(dir)
-	if _, err := runUV(ctx, uv, "pip", "install", "--python", py, c.Spec, "matplotlib"); err != nil {
-		return Status(root, v), err
+	if uv := FindUV(); uv != "" {
+		if _, err := runTool(ctx, uv, []string{"UV_NO_PROGRESS=1"}, "venv", "--python", defaultPythonMinor, "--allow-existing", dir); err != nil {
+			return Status(root), err
+		}
+		if _, err := runTool(ctx, uv, []string{"UV_NO_PROGRESS=1"}, "pip", "install", "--python", py, defaultConnectSpec, "matplotlib"); err != nil {
+			return Status(root), err
+		}
+	} else if sysPy, ok := findSystemPython(defaultPythonMinor); ok {
+		venvArgs := append(append([]string(nil), sysPy.args...), "-m", "venv", dir)
+		if _, err := runTool(ctx, sysPy.exe, nil, venvArgs...); err != nil {
+			return Status(root), err
+		}
+		if _, err := runTool(ctx, py, nil, "-m", "pip", "install", "--disable-pip-version-check", defaultConnectSpec, "matplotlib"); err != nil {
+			return Status(root), err
+		}
+	} else {
+		return Status(root), &MissingToolError{Python: defaultPythonMinor, InstallHelp: installHelp()}
 	}
-	out, err := exec.CommandContext(ctx, py, "-c",
-		"import sys, importlib.metadata as m; print(sys.version.split()[0]); print(m.version('databricks-connect'))").Output()
+
+	probe := exec.CommandContext(ctx, py, "-c",
+		"import sys, importlib.metadata as m; print(sys.version.split()[0]); print(m.version('databricks-connect'))")
+	hideWindow(probe)
+	out, err := probe.Output()
 	if err != nil {
-		return Status(root, v), fmt.Errorf("the new environment does not work: %w", err)
+		if ctx.Err() != nil {
+			return Status(root), ctx.Err()
+		}
+		return Status(root), fmt.Errorf("the new environment does not work: %w", err)
 	}
 	lines := strings.Fields(string(out))
-	m := marker{Spec: c.Spec}
+	m := marker{Spec: defaultConnectSpec}
 	if len(lines) >= 2 {
 		m.Python, m.Connect = lines[0], lines[1]
 	}
 	b, _ := json.Marshal(m)
 	if err := os.WriteFile(markerPath(dir), b, 0o644); err != nil {
-		return Status(root, v), err
+		return Status(root), err
 	}
-	return Status(root, v), nil
+	return Status(root), nil
 }
 
-// PipInstall installs packages into the environment for version v. args are
+// PipInstall installs packages into the managed serverless environment. args are
 // what follows "%pip install" in a cell.
-func PipInstall(ctx context.Context, root string, v int, args []string) (string, error) {
-	e := Status(root, v)
+func PipInstall(ctx context.Context, root string, args []string) (string, error) {
+	e := Status(root)
 	if !e.Ready {
-		return "", errors.New("set up serverless first")
-	}
-	if e.UV == "" {
-		return "", errors.New("uv is not installed")
+		return "", errors.New("serverless compute is not ready yet")
 	}
 	if len(args) == 0 {
 		return "", errors.New("name the packages to install, as in %pip install faker")
@@ -187,22 +257,30 @@ func PipInstall(ctx context.Context, root string, v int, args []string) (string,
 			return "", fmt.Errorf("%s is not supported here; only package names, -U and -q are", a)
 		}
 	}
-	full := []string{"pip", "install", "--python", PythonPath(e.Dir)}
-	for _, a := range args {
-		if a != "-q" && a != "--quiet" {
-			full = append(full, a)
+	py := PythonPath(e.Dir)
+	if e.UV != "" {
+		full := []string{"pip", "install", "--python", py}
+		for _, a := range args {
+			if a != "-q" && a != "--quiet" {
+				full = append(full, a)
+			}
 		}
+		return runTool(ctx, e.UV, []string{"UV_NO_PROGRESS=1"}, full...)
 	}
-	return runUV(ctx, e.UV, full...)
+	full := append([]string{"-m", "pip", "install", "--disable-pip-version-check"}, args...)
+	return runTool(ctx, py, nil, full...)
 }
 
-func runUV(ctx context.Context, uv string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, uv, args...)
-	cmd.Env = append(os.Environ(), "UV_NO_PROGRESS=1")
+func runTool(ctx context.Context, exe string, extraEnv []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
 	hideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		msg := strings.TrimSpace(out.String())
 		if len(msg) > 2000 {
 			msg = "…" + msg[len(msg)-2000:]
@@ -210,7 +288,11 @@ func runUV(ctx context.Context, uv string, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return msg, fmt.Errorf("uv %s failed: %s", args[0], msg)
+		label := filepath.Base(exe)
+		if len(args) > 0 {
+			label = label + " " + args[0]
+		}
+		return msg, fmt.Errorf("%s failed: %s", label, msg)
 	}
 	return out.String(), nil
 }

@@ -4,6 +4,16 @@ A desktop companion for Databricks. `dbx-desktop` is a working codename. The agr
 
 Built with [Wails v3](https://v3.wails.io/): a Go backend using the official Databricks Go SDK, and a React and TypeScript frontend rendered in the OS webview.
 
+## Download
+
+Get the latest installers from [GitHub Releases](https://github.com/ARStasi/dbx-desktop/releases/latest):
+
+| Platform | Installer |
+|---|---|
+| **macOS** (Universal: Apple Silicon & Intel) | [dbx-desktop.dmg](https://github.com/ARStasi/dbx-desktop/releases/latest/download/dbx-desktop.dmg) |
+| **Windows** (x64) | [dbx-desktop-amd64-installer.exe](https://github.com/ARStasi/dbx-desktop/releases/latest/download/dbx-desktop-amd64-installer.exe) |
+| **Windows** (ARM64) | [dbx-desktop-arm64-installer.exe](https://github.com/ARStasi/dbx-desktop/releases/latest/download/dbx-desktop-arm64-installer.exe) |
+
 ## Status
 
 Pillar 1, the workspace hub, is built:
@@ -52,8 +62,8 @@ Notebooks, for Python on all-purpose (data engineering) clusters or serverless c
 - The Workspace panel lists Python notebooks in Databricks. Open one, edit it, and save it back with Cmd/Ctrl+S, with the same change-conflict check as SQL files. Cell outputs are not saved
 - Python, SQL (`%sql`) and Markdown (`%md`) cells. SQL cells run through `spark.sql` in the notebook's Python session, so they see temporary views made in Python. Other magics (`%sh`, `%run`, `%fs`, Scala, R, and `%pip` on clusters) are refused with an explanation
 - The Compute picker offers Serverless and the workspace's all-purpose clusters. Each open notebook gets its own Python session, so variables carry from cell to cell. Closing the notebook, End session, switching compute, or quitting the app ends it
-- On a cluster, cells run on the cluster through the Command Execution API
-- On serverless, cells run in a local Python process with Databricks Connect: Spark and SQL run on serverless compute, and other Python (pandas, loops, prints) runs on this computer. Databricks has no public API for a remote Python session on serverless. The first time, Set up creates a local environment with uv (Python plus the databricks-connect release that matches the chosen serverless environment version, 2 to 5, default 4) under `python/` next to `settings.json`. uv must be installed; the app shows how. `%pip install` cells install into that local environment
+- On a cluster, cells run on the cluster through the Command Execution API. Running a cell on a terminated or starting cluster starts it automatically and waits for it to be ready, showing live progress under the cell
+- On serverless, cells run in a managed local Python process with Databricks Connect: Spark and SQL run on serverless compute, and other Python (pandas, loops, prints) runs on this computer. Databricks has no public API for a remote Python session on serverless. On the first serverless run, the app prepares the runtime automatically under `python/` next to `settings.json` using `uv` (or a compatible Python 3.12 installation), with no manual environment selection or setup step. `%pip install` cells install into that runtime
 - Cmd/Ctrl+Enter runs a cell, Shift+Enter runs it and moves on, Run all stops at the first error, and Stop cancels the running cell on the cluster
 - Outputs: printed text, tables from `display()` (up to 10,000 rows), plots, and errors with the traceback
 - The cluster picker lists all-purpose clusters (not job or pipeline clusters) with state, runtime and access mode, and can start a terminated one
@@ -88,15 +98,27 @@ Pillars 3 to 5 (file drop, jobs monitor, local projects) are not started.
 - Node.js and npm
 - The Wails CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`
 - The Databricks CLI, for browser sign-in
+- NSIS (`makensis`), to build Windows installers (`brew install makensis` on macOS, `choco install nsis` on Windows)
 
 ## Commands
 
 ```bash
-wails3 dev          # run with live reload
-wails3 build        # production build into bin/
+wails3 dev                  # run with live reload
+wails3 build                # production build into bin/
+wails3 task package:mac     # universal macOS .app and .dmg in bin/
+wails3 task package:windows # Windows amd64 and arm64 NSIS installers in bin/
+wails3 task package:all     # build both macOS and Windows installers
 go test . ./internal/...
 (cd frontend && npm test)
 ```
+
+For per-user Windows installers that do not require administrator rights (installing under `%LOCALAPPDATA%\Programs`), pass `INSTALL_SCOPE=user`:
+
+```bash
+wails3 task package:windows INSTALL_SCOPE=user
+```
+
+Pushing a version tag matching `v*` (or running the workflow manually) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds the universal macOS `.dmg` and Windows `amd64`/`arm64` installers and attaches them to a GitHub Release. Local builds are ad-hoc signed on macOS and unsigned on Windows; use `wails3 task darwin:sign:notarize` and `wails3 task windows:sign:installer` when distributing with signing certificates.
 
 To try the UI in a browser without a native window, build server mode and run it against a throwaway config:
 

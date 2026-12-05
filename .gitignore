@@ -3,6 +3,8 @@
 bin
 frontend/dist
 frontend/node_modules
+*.syso
+build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
 
 # Local configuration and credentials
 .DS_Store

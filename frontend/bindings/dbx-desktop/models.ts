@@ -88,17 +88,6 @@ export interface CellRun {
      * cluster, so variables from earlier cells are gone.
      */
     "lost": boolean;
-
-    /**
-     * NotRunning is set when the cluster is not running, with its state.
-     */
-    "notRunning": string;
-
-    /**
-     * NeedsSetup is set when serverless was chosen but its local Python
-     * environment is not set up yet.
-     */
-    "needsSetup": boolean;
 }
 
 /**
@@ -246,11 +235,6 @@ export interface NotebookViewState {
      * ClusterID is the chosen compute: a cluster ID, or "serverless".
      */
     "clusterId": string;
-
-    /**
-     * ServerlessVersion is the serverless environment version to use.
-     */
-    "serverlessVersion": number;
     "tabs": NotebookTab[] | null;
     "activeTab": string;
 
@@ -363,41 +347,6 @@ export interface SQLWorkspaceState {
      * Trash is true when deleted query files go to the system trash.
      */
     "trash": boolean;
-}
-
-/**
- * ServerlessEnvironment describes the local environment for a serverless
- * environment version.
- */
-export interface ServerlessEnvironment {
-    "version": number;
-    "dir": string;
-
-    /**
-     * Ready is true once the environment has been set up.
-     */
-    "ready": boolean;
-
-    /**
-     * Python and Connect are the installed versions, when Ready.
-     */
-    "python": string;
-    "connect": string;
-
-    /**
-     * UV is the uv executable used to set it up, or "" when uv is missing.
-     */
-    "uv": string;
-
-    /**
-     * InstallUV holds commands that install uv on this system.
-     */
-    "installUv": string[] | null;
-
-    /**
-     * Versions lists the versions that can be chosen.
-     */
-    "versions": number[] | null;
 }
 
 /**

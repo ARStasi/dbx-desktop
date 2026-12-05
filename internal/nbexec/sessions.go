@@ -55,6 +55,12 @@ func (s *Sessions) get(key string) *session {
 // When the context turns out to be gone it starts a new one and reports Lost;
 // the code had not run, so running it in the new context runs it once.
 func (s *Sessions) Run(ctx context.Context, api Doer, key, clusterID, code string) (Output, RunInfo, error) {
+	return s.RunWithStatus(ctx, api, key, clusterID, code, nil)
+}
+
+// RunWithStatus is like Run, calling onPhase with "starting" before creating a
+// new execution context and "running" right before executing code.
+func (s *Sessions) RunWithStatus(ctx context.Context, api Doer, key, clusterID, code string, onPhase func(phase string)) (Output, RunInfo, error) {
 	var ss *session
 	for {
 		ss = s.get(key)
@@ -77,6 +83,9 @@ func (s *Sessions) Run(ctx context.Context, api Doer, key, clusterID, code strin
 	}
 	for attempt := 0; ; attempt++ {
 		if ss.contextID == "" {
+			if onPhase != nil {
+				onPhase("starting")
+			}
 			id, err := CreateContext(ctx, api, clusterID)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -86,6 +95,9 @@ func (s *Sessions) Run(ctx context.Context, api Doer, key, clusterID, code strin
 			}
 			ss.clusterID, ss.contextID, ss.api = clusterID, id, api
 			info.Started = true
+		}
+		if onPhase != nil {
+			onPhase("running")
 		}
 		out, err := Run(ctx, api, clusterID, ss.contextID, code)
 		if errors.Is(err, ErrContextGone) && attempt == 0 {

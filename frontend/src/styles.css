@@ -2186,33 +2186,6 @@ dialog:has(.ws-save) {
   color: var(--focus);
 }
 
-.serverless-info {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.select.small {
-  padding: 2px 6px;
-  font-size: 12px;
-}
-
-.serverless-cmd {
-  display: inline-block;
-  margin: 2px 6px 2px 0;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--surface-2);
-  user-select: all;
-}
-
-.serverless-info .select {
-  flex: none;
-  width: auto;
-}
-
 /* ---------- Access ---------- */
 
 .visually-hidden {

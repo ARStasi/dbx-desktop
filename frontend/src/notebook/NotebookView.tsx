@@ -8,7 +8,6 @@ import {
   type Cluster,
   type NotebookTab,
   type RemoteFile,
-  type ServerlessEnvironment,
   type Workspace,
 } from "../../bindings/dbx-desktop";
 import type { File as NotebookFile } from "../../bindings/dbx-desktop/internal/queries/models";
@@ -59,7 +58,7 @@ interface Compute {
 
 type Ask =
   | { kind: "start"; cluster: Cluster }
-  | { kind: "prod-run"; path: string; ids: string[]; compute: Compute }
+  | { kind: "prod-run"; path: string; ids: string[]; compute: Compute; startsCluster: boolean }
   | { kind: "sql-run"; path: string; ids: string[]; statement: string; risk: Risk }
   | { kind: "save"; path: string; name: string }
   | { kind: "conflict"; path: string; missing: boolean }
@@ -110,12 +109,6 @@ function without<T>(rec: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-function textRun(text: string): CellRun {
-  const r = failedRun("");
-  r.output = { ...r.output, status: "finished", kind: text.trim() ? "text" : "none", text };
-  return r;
-}
-
 function failedRun(msg: string): CellRun {
   return {
     output: {
@@ -133,8 +126,6 @@ function failedRun(msg: string): CellRun {
     },
     started: false,
     lost: false,
-    notRunning: "",
-    needsSetup: false,
   };
 }
 
@@ -154,10 +145,6 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [clusterId, setClusterId] = useState("");
   const [clusterError, setClusterError] = useState("");
-  const [serverlessVersion, setServerlessVersion] = useState(4);
-  /** The local environment for serverless, loaded when serverless is chosen. */
-  const [env, setEnv] = useState<ServerlessEnvironment | null>(null);
-  const [settingUp, setSettingUp] = useState(false);
   const [side, setSide] = useState<Side>("scratch");
   const [files, setFiles] = useState<NotebookFile[]>([]);
   const [ask, setAsk] = useState<Ask>(null);
@@ -228,9 +215,9 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         setActive(open.some((t) => t.path === st.activeTab) ? st.activeTab : open[0].path);
         const list = await loadClusters();
         if (!live) return;
-        setServerlessVersion(st.serverlessVersion || 4);
         const saved = st.clusterId === SERVERLESS ? SERVERLESS : list.find((c) => c.id === st.clusterId)?.id;
-        setClusterId(saved ?? list[0]?.id ?? SERVERLESS);
+        const runningCluster = list.find((c) => c.state === "RUNNING" || c.state === "RESIZING")?.id;
+        setClusterId(saved ?? runningCluster ?? SERVERLESS);
       } catch (e) {
         if (live) setNotice(errorText(e));
       } finally {
@@ -250,36 +237,27 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     return () => clearInterval(t);
   }, [props.visible, busy, loadClusters]);
 
+  useEffect(() => {
+    const off = Events.On("notebook-cell-progress", (ev: { data: unknown }) => {
+      const p = ev.data as { runId?: string; status?: string; refreshClusters?: boolean } | undefined;
+      if (!p?.runId || !p.status) return;
+      setRuns((rs) => {
+        const entry = Object.entries(rs).find(([, r]) => r.runId === p.runId && r.phase === "running");
+        if (!entry) return rs;
+        const [id, r] = entry;
+        if (r.status === p.status) return rs;
+        return { ...rs, [id]: { ...r, status: p.status } };
+      });
+      if (p.refreshClusters) loadClusters();
+    });
+    return () => off();
+  }, [loadClusters]);
+
   const tabPaths = tabs.map((t) => t.path).join("\n");
   useEffect(() => {
     if (!loaded) return;
-    NotebookService.SaveState(profile, clusterId, serverlessVersion, tabPaths ? tabPaths.split("\n") : [], active).catch(
-      () => {},
-    );
-  }, [loaded, profile, clusterId, serverlessVersion, tabPaths, active]);
-
-  const loadEnv = useCallback(() => {
-    NotebookService.ServerlessStatus(serverlessVersion)
-      .then(setEnv)
-      .catch((e) => setNotice(errorText(e)));
-  }, [serverlessVersion]);
-
-  useEffect(() => {
-    if (serverless) loadEnv();
-  }, [serverless, loadEnv]);
-
-  const setUpServerless = async () => {
-    setSettingUp(true);
-    setNotice("");
-    try {
-      setEnv(await NotebookService.SetUpServerless(serverlessVersion));
-    } catch (e) {
-      setNotice(`Could not set up serverless: ${errorText(e)}`);
-      loadEnv();
-    } finally {
-      setSettingUp(false);
-    }
-  };
+    NotebookService.SaveState(profile, clusterId, tabPaths ? tabPaths.split("\n") : [], active).catch(() => {});
+  }, [loaded, profile, clusterId, tabPaths, active]);
 
   useEffect(() => {
     if (side === "scratch") loadFiles();
@@ -680,15 +658,15 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
             "%pip runs only with serverless compute here, where it installs into this computer's Python environment. On a cluster, install the library on the cluster instead.",
           );
         } else {
-          setRun(id, { runId, phase: "running", startedAt: Date.now(), clusterName: "this computer" });
+          setRun(id, { runId, phase: "running", startedAt: Date.now(), clusterName: "Serverless" });
           try {
-            result = textRun(await NotebookService.PipInstall(serverlessVersion, plan.args));
+            result = await NotebookService.PipInstall(plan.args, runId);
           } catch (e) {
             result = failedRun(errorText(e));
           }
         }
         setRuns((rs) =>
-          rs[id]?.runId === runId ? { ...rs, [id]: { ...rs[id], phase: "done", clusterName: "", result } } : rs,
+          rs[id]?.runId === runId ? { ...rs, [id]: { ...rs[id], phase: "done", clusterName: "", status: undefined, result } } : rs,
         );
         if (result.output.status !== "finished") { stopped = true; completionStatus = result.output.status; }
         continue;
@@ -704,24 +682,25 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
       attempted = true;
       let result: CellRun;
       try {
-        result = await NotebookService.RunCell(profile, target.id, serverlessVersion, path, plan.code, runId);
+        result = await NotebookService.RunCell(profile, target.id, path, plan.code, runId);
       } catch (e) {
         result = failedRun(errorText(e));
       }
       // The notebook may have been renamed or saved elsewhere while it ran.
       const now = tabsRef.current.find((t) => t.cells.some((c) => c.id === id))?.path ?? path;
       const status = result.output.status;
-      if (status !== "failed") setSessions((s) => ({ ...s, [now]: target.id }));
-      if (result.notRunning) loadClusters();
-      if (result.needsSetup) loadEnv();
+      if (status !== "failed" && (status !== "cancelled" || result.started)) {
+        setSessions((s) => ({ ...s, [now]: target.id }));
+      }
+      if (target.id !== SERVERLESS) loadClusters();
       if (result.lost) {
         setNotice(
           target.id === SERVERLESS
-            ? "The local Python session had stopped. A new session started; variables from earlier cells are gone."
+            ? "The Python session had stopped. A new session started; variables from earlier cells are gone."
             : `The Python session on ${target.name} had ended, probably because the cluster restarted. A new session started; variables from earlier cells are gone.`,
         );
       }
-      setRuns((rs) => (rs[id]?.runId === runId ? { ...rs, [id]: { ...rs[id], phase: "done", result } } : rs));
+      setRuns((rs) => (rs[id]?.runId === runId ? { ...rs, [id]: { ...rs[id], phase: "done", status: undefined, result } } : rs));
       if (status !== "finished") { stopped = true; completionStatus = status; }
     }
     const tab = tabsRef.current.find((t) => t.cells.some((c) => ids.includes(c.id)));
@@ -742,8 +721,12 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     if (!tab) return;
     if (ids.some((id) => runsRef.current[id] && runsRef.current[id].phase !== "done")) return;
     setNotice("");
-    if (ws.meta.prod && sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`)) {
-      setAsk({ kind: "prod-run", path, ids, compute });
+    const startsCluster = !serverless && !!cluster && (cluster.state === "TERMINATED" || cluster.state === "ERROR");
+    if (
+      ws.meta.prod &&
+      (startsCluster || (sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`)))
+    ) {
+      setAsk({ kind: "prod-run", path, ids, compute, startsCluster });
       return;
     }
     checkSql(path, ids);
@@ -1034,14 +1017,7 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         {activeTab && (
           <div className="nb-session">
             {serverless ? (
-              <ServerlessInfo
-                env={env}
-                version={serverlessVersion}
-                busy={settingUp}
-                onVersion={setServerlessVersion}
-                onSetUp={setUpServerless}
-                onRecheck={loadEnv}
-              />
+              <span className="muted">Serverless compute</span>
             ) : cluster ? (
               <span className="muted" title={cluster.id}>
                 {runtimeLabel(cluster.runtime)} · {accessLabel(cluster.accessMode)}
@@ -1279,9 +1255,19 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
           }}
         >
           <p>
-            This starts a Python session on <strong>{ask.compute.name}</strong> in <strong>{displayName(ws)}</strong>, a
-            production workspace. Python cells can read and change any data you have access to. You are asked once
-            per notebook and compute.
+            {ask.startsCluster ? (
+              <>
+                This starts <strong>{ask.compute.name}</strong> (billed until it stops) and opens a Python session in{" "}
+                <strong>{displayName(ws)}</strong>, a production workspace. Python cells can read and change any data
+                you have access to.
+              </>
+            ) : (
+              <>
+                This starts a Python session on <strong>{ask.compute.name}</strong> in <strong>{displayName(ws)}</strong>,
+                a production workspace. Python cells can read and change any data you have access to. You are asked once
+                per notebook and compute.
+              </>
+            )}
           </p>
         </ConfirmDialog>
       )}
@@ -1406,72 +1392,5 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         />
       )}
     </div>
-  );
-}
-
-/** The session bar's description of serverless and its local environment. */
-function ServerlessInfo(props: {
-  env: ServerlessEnvironment | null;
-  version: number;
-  busy: boolean;
-  onVersion: (v: number) => void;
-  onSetUp: () => void;
-  onRecheck: () => void;
-}) {
-  const { env } = props;
-  const versions = env?.versions ?? [3, 4, 5, 2];
-  return (
-    <span className="serverless-info">
-      <select
-        className="input select small"
-        aria-label="Serverless environment version"
-        title="Serverless environment version"
-        value={props.version}
-        disabled={props.busy}
-        onChange={(e) => props.onVersion(Number(e.target.value))}
-      >
-        {versions.map((v) => (
-          <option key={v} value={v}>
-            Environment {v}
-          </option>
-        ))}
-      </select>
-      {!env ? (
-        <span className="muted">Checking…</span>
-      ) : env.ready ? (
-        <span className="muted" title={env.dir}>
-          Databricks Connect {env.connect} · Python {env.python}. Spark and SQL run on serverless; other Python runs on
-          this computer.
-        </span>
-      ) : props.busy ? (
-        <span>
-          <span className="spinner" aria-hidden="true" /> Setting up Python and Databricks Connect. This downloads a few
-          hundred MB and can take a few minutes…
-        </span>
-      ) : env.uv ? (
-        <>
-          <span className="muted">
-            Serverless notebooks run Python on this computer with Databricks Connect, which needs a local environment.
-          </span>
-          <button className="btn small primary" onClick={props.onSetUp}>
-            Set up
-          </button>
-        </>
-      ) : (
-        <>
-          <span className="muted">
-            Serverless needs uv to set up Python. Install it, then check again:{" "}
-            {(env.installUv ?? []).map((c, i) => (
-              <code key={i} className="mono serverless-cmd">
-                {c}
-              </code>
-            ))}
-          </span>
-          <button className="btn small" onClick={props.onRecheck}>
-            Check again
-          </button>
-        </>
-      )}
-    </span>
   );
 }

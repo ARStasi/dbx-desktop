@@ -41,7 +41,6 @@ export type {
     RecentWorkspaceFile,
     RemoteFile,
     SQLWorkspaceState,
-    ServerlessEnvironment,
     TableRef,
     TransferProgress,
     TransferSummary,

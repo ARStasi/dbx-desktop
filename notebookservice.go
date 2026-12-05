@@ -44,11 +44,9 @@ type NotebookViewState struct {
 	// Dir is the folder new notebooks are created in for this workspace.
 	Dir string `json:"dir"`
 	// ClusterID is the chosen compute: a cluster ID, or "serverless".
-	ClusterID string `json:"clusterId"`
-	// ServerlessVersion is the serverless environment version to use.
-	ServerlessVersion int           `json:"serverlessVersion"`
-	Tabs              []NotebookTab `json:"tabs"`
-	ActiveTab         string        `json:"activeTab"`
+	ClusterID string        `json:"clusterId"`
+	Tabs      []NotebookTab `json:"tabs"`
+	ActiveTab string        `json:"activeTab"`
 	// Trash is true when deleted notebooks go to the system trash.
 	Trash bool `json:"trash"`
 	// Sessions maps each open notebook with a live Python session to the
@@ -76,6 +74,14 @@ type Cluster struct {
 	AutoStopMinutes int `json:"autoStopMinutes"`
 }
 
+// CellProgress reports what a running cell is waiting on before code executes,
+// such as starting a cluster or preparing serverless compute.
+type CellProgress struct {
+	RunID           string `json:"runId"`
+	Status          string `json:"status"`
+	RefreshClusters bool   `json:"refreshClusters,omitempty"`
+}
+
 // CellRun is the result of running one cell.
 type CellRun struct {
 	Output nbexec.Output `json:"output"`
@@ -84,15 +90,10 @@ type CellRun struct {
 	// Lost is true when the notebook's previous session had ended on the
 	// cluster, so variables from earlier cells are gone.
 	Lost bool `json:"lost"`
-	// NotRunning is set when the cluster is not running, with its state.
-	NotRunning string `json:"notRunning"`
-	// NeedsSetup is set when serverless was chosen but its local Python
-	// environment is not set up yet.
-	NeedsSetup bool `json:"needsSetup"`
 }
 
 // NotebookService backs the notebook view: notebook files, running cells on
-// all-purpose clusters, and workspace notebooks.
+// all-purpose clusters or serverless compute, and workspace notebooks.
 type NotebookService struct {
 	pool      *clientPool
 	store     *settings.Store
@@ -100,13 +101,27 @@ type NotebookService struct {
 	sessions  *nbexec.Sessions
 	// kernels hold serverless sessions: local Python with Databricks Connect.
 	kernels *pykernel.Pool
-	// pyRoot holds the local Python environments for serverless.
-	pyRoot string
+	// pyRoot holds the managed local Python runtime for serverless.
+	pyRoot  string
+	envLock chan struct{}
+
+	// Optional hooks for tests.
+	emit          func(CellProgress)
+	envStatusFn   func(root string) pykernel.Env
+	setupEnvFn    func(ctx context.Context, root string) (pykernel.Env, error)
+	startKernelFn func(ctx context.Context, c pykernel.Config) (*pykernel.Kernel, error)
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
 	mirrors map[string]*wsfiles.Mirror
 }
+
+var (
+	clusterPollStart  = 2 * time.Second
+	clusterPollMax    = 5 * time.Second
+	clusterStartGrace = 15 * time.Second
+	clusterStartWait  = 20 * time.Minute
+)
 
 // NewNotebookService shares the workspace service's clients and settings.
 func NewNotebookService(ws *WorkspaceService) (*NotebookService, error) {
@@ -114,6 +129,8 @@ func NewNotebookService(ws *WorkspaceService) (*NotebookService, error) {
 	if err != nil {
 		return nil, err
 	}
+	envLock := make(chan struct{}, 1)
+	envLock <- struct{}{}
 	return &NotebookService{
 		pool:      ws.pool,
 		store:     ws.store,
@@ -121,9 +138,43 @@ func NewNotebookService(ws *WorkspaceService) (*NotebookService, error) {
 		sessions:  nbexec.NewSessions(),
 		kernels:   pykernel.NewPool(),
 		pyRoot:    filepath.Join(filepath.Dir(settingsPath), "python"),
+		envLock:   envLock,
 		running:   map[string]context.CancelFunc{},
 		mirrors:   map[string]*wsfiles.Mirror{},
 	}, nil
+}
+
+func (s *NotebookService) emitProgress(runID, status string, refreshClusters bool) {
+	if runID == "" || status == "" {
+		return
+	}
+	p := CellProgress{RunID: runID, Status: status, RefreshClusters: refreshClusters}
+	if s.emit != nil {
+		s.emit(p)
+		return
+	}
+	if app := application.Get(); app != nil {
+		app.Event.Emit("notebook-cell-progress", p)
+	}
+}
+
+func (s *NotebookService) registerRun(runID string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if runID != "" {
+		s.mu.Lock()
+		s.running[runID] = cancel
+		s.mu.Unlock()
+	}
+	return ctx, cancel
+}
+
+func (s *NotebookService) finishRun(runID string, cancel context.CancelFunc) {
+	if runID != "" {
+		s.mu.Lock()
+		delete(s.running, runID)
+		s.mu.Unlock()
+	}
+	cancel()
 }
 
 // ServiceShutdown ends every Python session when the app quits, so contexts
@@ -197,10 +248,6 @@ func (s *NotebookService) State(profile string) (NotebookViewState, error) {
 		return out, err
 	}
 	out.ClusterID = st.ClusterID
-	out.ServerlessVersion = st.ServerlessVersion
-	if !pykernel.Supported(out.ServerlessVersion) {
-		out.ServerlessVersion = pykernel.DefaultVersion
-	}
 	out.Trash = queries.HasTrash()
 	for _, p := range st.Tabs {
 		tab, err := s.OpenNotebook(p)
@@ -222,15 +269,14 @@ func (s *NotebookService) State(profile string) (NotebookViewState, error) {
 }
 
 // SaveState remembers the chosen compute and which notebooks are open.
-func (s *NotebookService) SaveState(profile, clusterID string, serverlessVersion int, tabs []string, activeTab string) error {
+func (s *NotebookService) SaveState(profile, clusterID string, tabs []string, activeTab string) error {
 	if tabs == nil {
 		tabs = []string{}
 	}
 	return s.store.SetNotebooks(profile, settings.NotebookState{
-		ClusterID:         clusterID,
-		ServerlessVersion: serverlessVersion,
-		Tabs:              tabs,
-		ActiveTab:         activeTab,
+		ClusterID: clusterID,
+		Tabs:      tabs,
+		ActiveTab: activeTab,
 	})
 }
 
@@ -421,58 +467,163 @@ func (s *NotebookService) StartCluster(profile, id string) error {
 
 // ---------- Running cells ----------
 
-// RunCell runs Python code in the notebook's session on a cluster, starting a
-// session when there is none. runID is chosen by the caller so it can cancel
-// the run with CancelCell.
-func (s *NotebookService) RunCell(profile, clusterID string, serverlessVersion int, notebookPath, code, runID string) CellRun {
+// RunCell runs Python code in the notebook's session on a cluster or
+// serverless compute, preparing the compute and starting a session as needed.
+// runID is chosen by the caller so it can cancel the run with CancelCell.
+func (s *NotebookService) RunCell(profile, clusterID, notebookPath, code, runID string) CellRun {
 	if strings.TrimSpace(code) == "" {
 		return CellRun{Output: nbexec.Failed("The cell is empty.")}
 	}
 	if clusterID == "" {
-		return CellRun{Output: nbexec.Failed("Choose a cluster first.")}
+		return CellRun{Output: nbexec.Failed("Choose a cluster or serverless first.")}
 	}
 	if clusterID == ServerlessID {
-		return s.runServerless(profile, serverlessVersion, notebookPath, code, runID)
+		return s.runServerless(profile, notebookPath, code, runID)
 	}
 	c, err := s.pool.get(profile)
 	if err != nil {
 		return CellRun{Output: nbexec.Failed(cleanErr(err))}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.running[runID] = cancel
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, runID)
-		s.mu.Unlock()
-		cancel()
-	}()
+	ctx, cancel := s.registerRun(runID)
+	defer s.finishRun(runID, cancel)
 
-	// The Command Execution API needs a running cluster; say so plainly
-	// instead of letting the context request fail.
-	gctx, gcancel := context.WithTimeout(ctx, browseTimeout)
-	d, err := c.clusters.GetByClusterId(gctx, clusterID)
-	gcancel()
+	clusterName, err := s.ensureClusterRunning(ctx, c, clusterID, runID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return CellRun{Output: nbexec.Output{Status: "cancelled", Kind: "none"}}
+			return CellRun{Output: cancelledOutput()}
 		}
 		return CellRun{Output: nbexec.Failed(cleanErr(err))}
 	}
-	if d.State != compute.StateRunning && d.State != compute.StateResizing {
-		out := nbexec.Failed(fmt.Sprintf("%s is %s. Start it to run cells.", d.ClusterName, strings.ToLower(string(d.State))))
-		return CellRun{Output: out, NotRunning: string(d.State)}
-	}
 
+	key := sessionKey(profile, notebookPath)
 	// A notebook runs on one compute at a time; leaving serverless ends its session.
-	s.kernels.End(ctx, sessionKey(profile, notebookPath))
-	out, info, err := s.sessions.Run(ctx, c.api, sessionKey(profile, notebookPath), clusterID, code)
+	s.kernels.End(ctx, key)
+	out, info, err := s.sessions.RunWithStatus(ctx, c.api, key, clusterID, code, func(phase string) {
+		switch phase {
+		case "starting":
+			s.emitProgress(runID, fmt.Sprintf("Starting Python session on %s…", clusterName), false)
+		case "running":
+			s.emitProgress(runID, fmt.Sprintf("Running on %s", clusterName), false)
+		}
+	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return CellRun{Output: cancelledOutput(), Started: info.Started, Lost: info.Lost}
+		}
 		return CellRun{Output: nbexec.Failed(cleanErr(err)), Started: info.Started, Lost: info.Lost}
 	}
 	return CellRun{Output: out, Started: info.Started, Lost: info.Lost}
+}
+
+func (s *NotebookService) ensureClusterRunning(ctx context.Context, c *apiClients, clusterID, runID string) (string, error) {
+	getCluster := func() (*compute.ClusterDetails, error) {
+		gctx, gcancel := context.WithTimeout(ctx, browseTimeout)
+		defer gcancel()
+		return c.clusters.GetByClusterId(gctx, clusterID)
+	}
+	d, err := getCluster()
+	if err != nil {
+		return "", err
+	}
+	name := d.ClusterName
+	if name == "" {
+		name = clusterID
+	}
+	if d.State == compute.StateRunning || d.State == compute.StateResizing {
+		return name, nil
+	}
+
+	var started bool
+	var sawPending bool
+	var startAt time.Time
+	requestStart := func() error {
+		s.emitProgress(runID, fmt.Sprintf("Starting %s…", name), true)
+		sctx, scancel := context.WithTimeout(ctx, browseTimeout)
+		_, err := c.clusters.Start(sctx, compute.StartCluster{ClusterId: clusterID})
+		scancel()
+		started = true
+		startAt = time.Now()
+		if err != nil {
+			// Another user or tab may have just started the cluster; re-check state.
+			if cur, gerr := getCluster(); gerr == nil &&
+				(cur.State == compute.StateRunning || cur.State == compute.StateResizing ||
+					cur.State == compute.StatePending || cur.State == compute.StateRestarting) {
+				d = cur
+				if cur.State == compute.StatePending || cur.State == compute.StateRestarting {
+					sawPending = true
+				}
+				return nil
+			}
+			return err
+		}
+		return nil
+	}
+
+	switch d.State {
+	case compute.StateTerminated, compute.StateError:
+		if err := requestStart(); err != nil {
+			return "", err
+		}
+		if d.State == compute.StateRunning || d.State == compute.StateResizing {
+			return name, nil
+		}
+	case compute.StatePending, compute.StateRestarting:
+		started = true
+		sawPending = true
+		s.emitProgress(runID, fmt.Sprintf("Waiting for %s to start…", name), true)
+	case compute.StateTerminating:
+		s.emitProgress(runID, fmt.Sprintf("Waiting for %s to stop before starting…", name), true)
+	default:
+		return "", fmt.Errorf("%s is %s and cannot run cells right now", name, strings.ToLower(string(d.State)))
+	}
+
+	deadline := time.Now().Add(clusterStartWait)
+	delay := clusterPollStart
+	for {
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("%s took too long to start", name)
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return "", ctx.Err()
+		case <-t.C:
+		}
+		if delay = delay * 3 / 2; delay > clusterPollMax {
+			delay = clusterPollMax
+		}
+		d, err = getCluster()
+		if err != nil {
+			return "", err
+		}
+		switch d.State {
+		case compute.StateRunning, compute.StateResizing:
+			s.emitProgress(runID, fmt.Sprintf("Starting Python session on %s…", name), true)
+			return name, nil
+		case compute.StatePending, compute.StateRestarting:
+			sawPending = true
+		case compute.StateTerminating:
+			// Still stopping; wait until terminated so we can start it.
+		case compute.StateTerminated, compute.StateError:
+			if !started {
+				if err := requestStart(); err != nil {
+					return "", err
+				}
+				continue
+			}
+			if sawPending || time.Since(startAt) >= clusterStartGrace {
+				msg := strings.TrimSpace(d.StateMessage)
+				if msg != "" {
+					return "", fmt.Errorf("%s did not start (%s): %s", name, strings.ToLower(string(d.State)), msg)
+				}
+				return "", fmt.Errorf("%s did not start (%s)", name, strings.ToLower(string(d.State)))
+			}
+		default:
+			return "", fmt.Errorf("%s entered state %s", name, strings.ToLower(string(d.State)))
+		}
+	}
 }
 
 // CancelCell cancels a running cell started with the same runID. A cell

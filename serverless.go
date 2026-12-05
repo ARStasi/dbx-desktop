@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,99 +13,147 @@ import (
 
 // Serverless notebooks run in a local Python process with Databricks Connect:
 // Python state and plain Python code stay on this computer, and Spark and SQL
-// run on serverless compute. Each serverless environment version needs its
-// own local environment with the matching databricks-connect release, which
-// the app sets up with uv when asked.
+// run on serverless compute. The app manages one local runtime automatically
+// on first use so the user only needs to pick Serverless and run code.
 
-// ServerlessEnvironment describes the local environment for a serverless
-// environment version.
-type ServerlessEnvironment struct {
-	pykernel.Env
-	// Versions lists the versions that can be chosen.
-	Versions []int `json:"versions"`
-}
-
-func (s *NotebookService) envStatus(version int) ServerlessEnvironment {
-	if !pykernel.Supported(version) {
-		version = pykernel.DefaultVersion
+func (s *NotebookService) serverlessStatus() pykernel.Env {
+	if s.envStatusFn != nil {
+		return s.envStatusFn(s.pyRoot)
 	}
-	return ServerlessEnvironment{Env: pykernel.Status(s.pyRoot, version), Versions: pykernel.Versions()}
+	return pykernel.Status(s.pyRoot)
 }
 
-// ServerlessStatus says whether the local environment for a serverless
-// environment version is set up, and whether uv is available to set it up.
-func (s *NotebookService) ServerlessStatus(version int) ServerlessEnvironment {
-	return s.envStatus(version)
-}
-
-// SetUpServerless creates the local environment for a serverless environment
-// version: a Python virtual environment with the matching databricks-connect.
-// It downloads Python and packages, so it can take a few minutes.
-func (s *NotebookService) SetUpServerless(version int) (ServerlessEnvironment, error) {
-	if !pykernel.Supported(version) {
-		return s.envStatus(version), fmt.Errorf("serverless environment version %d is not supported", version)
+func (s *NotebookService) ensureServerlessEnv(ctx context.Context, runID string) (pykernel.Env, error) {
+	if env := s.serverlessStatus(); env.Ready {
+		return env, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	s.emitProgress(runID, "Preparing serverless compute (first run only)…", false)
+	select {
+	case <-s.envLock:
+	case <-ctx.Done():
+		return pykernel.Env{}, ctx.Err()
+	}
+	defer func() { s.envLock <- struct{}{} }()
+
+	if env := s.serverlessStatus(); env.Ready {
+		return env, nil
+	}
+	setupCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
-	if _, err := pykernel.SetUp(ctx, s.pyRoot, version); err != nil {
-		return s.envStatus(version), err
+	if s.setupEnvFn != nil {
+		return s.setupEnvFn(setupCtx, s.pyRoot)
 	}
-	return s.envStatus(version), nil
+	return pykernel.SetUp(setupCtx, s.pyRoot)
 }
 
-// PipInstall installs packages into the local environment for a serverless
-// environment version, for %pip install cells. It returns uv's output.
-// Packages are local: Spark UDFs that need them on serverless compute need
-// them installed there too.
-func (s *NotebookService) PipInstall(version int, args string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	return pykernel.PipInstall(ctx, s.pyRoot, version, strings.Fields(args))
+func failedServerlessOutput(err error) nbexec.Output {
+	f := nbexec.Failed(cleanErr(err))
+	var missing *pykernel.MissingToolError
+	if errors.As(err, &missing) {
+		f.Error = missing.Error()
+		f.Detail = missing.Detail()
+		return f
+	}
+	var se *pykernel.StartError
+	if errors.As(err, &se) {
+		f.Detail = se.Detail
+	}
+	if errors.Is(err, pykernel.ErrGone) {
+		f.Error = "The Python session stopped unexpectedly, so variables from earlier cells are gone. " + cleanErr(err)
+	}
+	return f
 }
 
-func (s *NotebookService) runServerless(profile string, version int, notebookPath, code, runID string) CellRun {
-	env := s.envStatus(version)
-	if !env.Ready {
-		out := nbexec.Failed(fmt.Sprintf("Set up serverless environment %d on this computer first.", env.Version))
-		return CellRun{Output: out, NeedsSetup: true}
+func cancelledOutput() nbexec.Output {
+	o := nbexec.Failed("")
+	o.Status = "cancelled"
+	return o
+}
+
+// PipInstall installs packages into the managed local runtime for serverless
+// notebooks, for %pip install cells. If the runtime is not yet set up, it is
+// prepared automatically first.
+func (s *NotebookService) PipInstall(args, runID string) CellRun {
+	start := time.Now()
+	ctx, cancel := s.registerRun(runID)
+	defer s.finishRun(runID, cancel)
+
+	if _, err := s.ensureServerlessEnv(ctx, runID); err != nil {
+		if ctx.Err() != nil {
+			return CellRun{Output: cancelledOutput()}
+		}
+		return CellRun{Output: failedServerlessOutput(err)}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.running[runID] = cancel
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, runID)
-		s.mu.Unlock()
-		cancel()
-	}()
+	s.emitProgress(runID, "Installing packages…", false)
+	pipCtx, pipCancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer pipCancel()
+	out, err := pykernel.PipInstall(pipCtx, s.pyRoot, strings.Fields(args))
+	if err != nil {
+		if ctx.Err() != nil {
+			return CellRun{Output: cancelledOutput()}
+		}
+		return CellRun{Output: failedServerlessOutput(err)}
+	}
+	res := nbexec.Output{
+		Status:     "finished",
+		Kind:       "none",
+		Text:       out,
+		Columns:    []nbexec.Column{},
+		Rows:       [][]*string{},
+		Images:     []string{},
+		ImageNotes: []string{},
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+	if strings.TrimSpace(out) != "" {
+		res.Kind = "text"
+	}
+	return CellRun{Output: res}
+}
+
+func (s *NotebookService) runServerless(profile, notebookPath, code, runID string) CellRun {
+	ctx, cancel := s.registerRun(runID)
+	defer s.finishRun(runID, cancel)
+
+	env, err := s.ensureServerlessEnv(ctx, runID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return CellRun{Output: cancelledOutput()}
+		}
+		return CellRun{Output: failedServerlessOutput(err)}
+	}
 
 	key := sessionKey(profile, notebookPath)
 	// A notebook runs on one compute at a time; leaving a cluster ends its session.
 	s.sessions.End(ctx, key)
 
+	startFn := s.startKernelFn
+	if startFn == nil {
+		startFn = pykernel.Start
+	}
 	start := func(ctx context.Context) (*pykernel.Kernel, error) {
-		return pykernel.Start(ctx, pykernel.Config{
+		s.emitProgress(runID, "Connecting to Serverless…", false)
+		k, err := startFn(ctx, pykernel.Config{
 			Python:     pykernel.PythonPath(env.Dir),
 			DriverPath: filepath.Join(s.pyRoot, "driver.py"),
 			Profile:    profile,
 			ConfigFile: s.pool.cfgPath,
 			CLIPath:    s.pool.cliPath(),
 		})
+		if err == nil {
+			s.emitProgress(runID, "Running on Serverless", false)
+		}
+		return k, err
 	}
-	spec := fmt.Sprintf("%s\x00%d", profile, env.Version)
-	out, info, err := s.kernels.Run(ctx, key, spec, start, code)
+	if s.kernels.Active(key) {
+		s.emitProgress(runID, "Running on Serverless", false)
+	}
+	out, info, err := s.kernels.Run(ctx, key, profile, start, code)
 	if err != nil {
-		f := nbexec.Failed(cleanErr(err))
-		var se *pykernel.StartError
-		if errors.As(err, &se) {
-			f.Detail = se.Detail
+		if ctx.Err() != nil {
+			return CellRun{Output: cancelledOutput(), Started: info.Started, Lost: info.Lost}
 		}
-		if errors.Is(err, pykernel.ErrGone) {
-			f.Error = "The Python session stopped unexpectedly, so variables from earlier cells are gone. " + cleanErr(err)
-		}
-		return CellRun{Output: f, Started: info.Started, Lost: info.Lost}
+		return CellRun{Output: failedServerlessOutput(err), Started: info.Started, Lost: info.Lost}
 	}
 	return CellRun{Output: out, Started: info.Started, Lost: info.Lost}
 }

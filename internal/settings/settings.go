@@ -30,11 +30,9 @@ type SQLState struct {
 // NotebookState is what the notebook view remembers for one profile.
 type NotebookState struct {
 	// ClusterID is the chosen compute: a cluster ID, or "serverless".
-	ClusterID string `json:"clusterId"`
-	// ServerlessVersion is the serverless environment version, 0 for the default.
-	ServerlessVersion int      `json:"serverlessVersion,omitempty"`
-	Tabs              []string `json:"tabs"`
-	ActiveTab         string   `json:"activeTab"`
+	ClusterID string   `json:"clusterId"`
+	Tabs      []string `json:"tabs"`
+	ActiveTab string   `json:"activeTab"`
 }
 
 // CatalogPrefs is how the catalog browser is set up for one profile.

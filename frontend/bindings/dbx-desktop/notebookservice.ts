@@ -3,7 +3,7 @@
 
 /**
  * NotebookService backs the notebook view: notebook files, running cells on
- * all-purpose clusters, and workspace notebooks.
+ * all-purpose clusters or serverless compute, and workspace notebooks.
  * @module
  */
 
@@ -126,13 +126,12 @@ export function PickNotebook(): $CancellablePromise<string> {
 }
 
 /**
- * PipInstall installs packages into the local environment for a serverless
- * environment version, for %pip install cells. It returns uv's output.
- * Packages are local: Spark UDFs that need them on serverless compute need
- * them installed there too.
+ * PipInstall installs packages into the managed local runtime for serverless
+ * notebooks, for %pip install cells. If the runtime is not yet set up, it is
+ * prepared automatically first.
  */
-export function PipInstall(version: number, args: string): $CancellablePromise<string> {
-    return $Call.ByID(2865109084, version, args);
+export function PipInstall(args: string, runID: string): $CancellablePromise<$models.CellRun> {
+    return $Call.ByID(2865109084, args, runID);
 }
 
 /**
@@ -161,12 +160,12 @@ export function RenameNotebook(profile: string, p: string, newName: string): $Ca
 }
 
 /**
- * RunCell runs Python code in the notebook's session on a cluster, starting a
- * session when there is none. runID is chosen by the caller so it can cancel
- * the run with CancelCell.
+ * RunCell runs Python code in the notebook's session on a cluster or
+ * serverless compute, preparing the compute and starting a session as needed.
+ * runID is chosen by the caller so it can cancel the run with CancelCell.
  */
-export function RunCell(profile: string, clusterID: string, serverlessVersion: number, notebookPath: string, code: string, runID: string): $CancellablePromise<$models.CellRun> {
-    return $Call.ByID(4026784941, profile, clusterID, serverlessVersion, notebookPath, code, runID);
+export function RunCell(profile: string, clusterID: string, notebookPath: string, code: string, runID: string): $CancellablePromise<$models.CellRun> {
+    return $Call.ByID(4026784941, profile, clusterID, notebookPath, code, runID);
 }
 
 /**
@@ -182,25 +181,8 @@ export function SaveNotebookToWorkspace(profile: string, localPath: string, fold
 /**
  * SaveState remembers the chosen compute and which notebooks are open.
  */
-export function SaveState(profile: string, clusterID: string, serverlessVersion: number, tabs: string[] | null, activeTab: string): $CancellablePromise<void> {
-    return $Call.ByID(3719881558, profile, clusterID, serverlessVersion, tabs, activeTab);
-}
-
-/**
- * ServerlessStatus says whether the local environment for a serverless
- * environment version is set up, and whether uv is available to set it up.
- */
-export function ServerlessStatus(version: number): $CancellablePromise<$models.ServerlessEnvironment> {
-    return $Call.ByID(2233389480, version);
-}
-
-/**
- * SetUpServerless creates the local environment for a serverless environment
- * version: a Python virtual environment with the matching databricks-connect.
- * It downloads Python and packages, so it can take a few minutes.
- */
-export function SetUpServerless(version: number): $CancellablePromise<$models.ServerlessEnvironment> {
-    return $Call.ByID(2527937723, version);
+export function SaveState(profile: string, clusterID: string, tabs: string[] | null, activeTab: string): $CancellablePromise<void> {
+    return $Call.ByID(3719881558, profile, clusterID, tabs, activeTab);
 }
 
 /**
