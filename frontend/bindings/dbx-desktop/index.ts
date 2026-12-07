@@ -29,6 +29,7 @@ export type {
     CellRun,
     Cluster,
     Completion,
+    ConnectionInfo,
     DeleteResult,
     DesktopState,
     FailedRun,

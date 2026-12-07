@@ -125,6 +125,11 @@ func (s *SQLService) State(profile string) (SQLWorkspaceState, error) {
 		return out, err
 	}
 	out.WarehouseID = st.WarehouseID
+	if out.WarehouseID == "" {
+		if meta, err := s.store.Meta(profile); err == nil && meta.Execution.DefaultWarehouseID != "" {
+			out.WarehouseID = meta.Execution.DefaultWarehouseID
+		}
+	}
 	out.Trash = queries.HasTrash()
 	for _, path := range st.Tabs {
 		tab, err := s.OpenQueryFile(path)
@@ -615,7 +620,15 @@ func (s *SQLService) RunQueryInFile(profile, warehouseID, warehouseName, filePat
 		cancel()
 	}()
 
-	res := sqlexec.Run(ctx, c.api, warehouseID, statement)
+	var execOpts sqlexec.Options
+	if meta, err := s.store.Meta(profile); err == nil {
+		execOpts = sqlexec.Options{
+			Catalog:  meta.Execution.DefaultCatalog,
+			Schema:   meta.Execution.DefaultSchema,
+			RowLimit: meta.Execution.RowLimit,
+		}
+	}
+	res := sqlexec.RunWithOptions(ctx, c.api, warehouseID, statement, execOpts)
 	if res.Status == "FAILED" {
 		res.Error = cleanErr(errors.New(res.Error))
 	}

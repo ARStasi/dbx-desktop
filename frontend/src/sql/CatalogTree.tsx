@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TableRef, VolumeEntry, VolumeSummary } from "../../bindings/dbx-desktop";
+import type { VisibilityPrefs } from "../../bindings/dbx-desktop/internal/settings/models";
 import type { Column } from "../../bindings/dbx-desktop/internal/sqlexec/models";
 import { errorText, openExternal } from "../lib";
 import { formatBytes } from "../volumes/paths";
+import { filterCatalogsByVisibility } from "../workspaces/model";
 import {
   isFavorite,
   matches,
@@ -677,8 +679,6 @@ function SchemaNode(props: {
       missing={props.withCatalog && sl?.state === "ready" && !sl.items.includes(schema)}
       open={t.isOpen(key) || forced}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert({ kind: "schema", catalog, schema })}
-      insertText={`${catalog}.${schema}`}
       favorite={{ on: isFavorite(t.favorites, catalog, schema), toggle: () => t.flipFavorite(catalog, schema) }}
     >
       {renderSchemaChildren()}
@@ -706,8 +706,6 @@ function CatalogNode(props: { t: TreeCtx; section: Section; catalog: string; dep
       missing={t.catalogExists(catalog) === false}
       open={t.isOpen(key) || forced}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert({ kind: "catalog", catalog })}
-      insertText={catalog}
       favorite={{ on: isFavorite(t.favorites, catalog), toggle: () => t.flipFavorite(catalog) }}
     >
       <Status load={sl} depth={depth + 1} empty="No schemas you can see." onRetry={() => t.retrySchemas(catalog)} />
@@ -806,6 +804,7 @@ export function CatalogTree(props: {
   profile: string;
   authEpoch?: number;
   includeVolumes?: boolean;
+  visibility?: VisibilityPrefs;
   hidden?: boolean;
   /** Called with what was picked; the host turns it into text for its editor with catalogSnippet. */
   onInsert: (item: CatalogItem) => void;
@@ -829,8 +828,15 @@ export function CatalogTree(props: {
     }
   }, [profile, authEpoch, includeVolumes, snap.open, snap.schemas, snap.tables, snap.columns, snap.volumes, snap.volumeDirs]);
 
-  const shown = shownCatalogs(snap.all.items, snap.prefs.visible);
-  const limited = snap.prefs.visible.length > 0;
+  const shown = filterCatalogsByVisibility(
+    shownCatalogs(snap.all.items, snap.prefs.visible),
+    undefined,
+    props.visibility,
+  );
+  const limited =
+    snap.prefs.visible.length > 0 ||
+    !!props.visibility?.hideSystemCatalogs ||
+    (props.visibility?.hiddenCatalogs?.length ?? 0) > 0;
   const q = filter.trim();
 
   const t: TreeCtx = {

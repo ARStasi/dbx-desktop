@@ -36,10 +36,41 @@ export function AddWorkspaceToken(rawHost: string, profile: string, token: strin
 }
 
 /**
+ * AssignGroup assigns a group name (or empty string to ungroup) to one or more workspaces.
+ */
+export function AssignGroup(profiles: string[] | null, group: string): $CancellablePromise<void> {
+    return $Call.ByID(1601179088, profiles, group);
+}
+
+/**
  * CancelLogin abandons a browser sign-in that is still waiting.
  */
 export function CancelLogin(): $CancellablePromise<void> {
     return $Call.ByID(3833498183);
+}
+
+/**
+ * Connect independently verifies authentication and establishes an active API
+ * connection for one workspace without affecting other workspaces.
+ */
+export function Connect(profile: string): $CancellablePromise<$models.ConnectionInfo> {
+    return $Call.ByID(1865042558, profile);
+}
+
+/**
+ * Disconnect drops the cached API client for one workspace without disturbing
+ * other connected workspaces.
+ */
+export function Disconnect(profile: string): $CancellablePromise<void> {
+    return $Call.ByID(2917347170, profile);
+}
+
+/**
+ * ExplorerPrefs returns the saved multi-workspace explorer grouping, sorting,
+ * display, and layout preferences.
+ */
+export function ExplorerPrefs(): $CancellablePromise<settings$0.ExplorerPrefs> {
+    return $Call.ByID(1212627419);
 }
 
 /**
@@ -59,6 +90,14 @@ export function Overview(profile: string): $CancellablePromise<$models.Overview>
 }
 
 /**
+ * PatchNavigation saves a workspace's independent navigation state (last view,
+ * explorer expansion, and last used timestamp) without overwriting other metadata.
+ */
+export function PatchNavigation(profile: string, nav: settings$0.NavigationState): $CancellablePromise<void> {
+    return $Call.ByID(1156886668, profile, nav);
+}
+
+/**
  * Reauthenticate runs the browser sign-in again for an existing profile, for
  * example after its session expired.
  */
@@ -72,6 +111,21 @@ export function Reauthenticate(profile: string): $CancellablePromise<void> {
  */
 export function RemoveWorkspace(profile: string): $CancellablePromise<void> {
     return $Call.ByID(1395416589, profile);
+}
+
+/**
+ * ReorderWorkspaces saves explicit manual ordering across workspace profiles.
+ */
+export function ReorderWorkspaces(order: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1524164129, order);
+}
+
+/**
+ * SaveExplorerPrefs persists multi-workspace explorer grouping, sorting,
+ * display, and layout preferences.
+ */
+export function SaveExplorerPrefs(prefs: settings$0.ExplorerPrefs): $CancellablePromise<void> {
+    return $Call.ByID(2787829092, prefs);
 }
 
 /**
@@ -113,8 +167,16 @@ export function SwitchToOAuth(profile: string): $CancellablePromise<void> {
 }
 
 /**
- * UpdateMeta saves the nickname, color, production flag and default volume.
+ * UpdateMeta saves a workspace's organization, classification, execution
+ * defaults, security preferences, and visibility settings.
  */
 export function UpdateMeta(profile: string, meta: settings$0.WorkspaceMeta): $CancellablePromise<void> {
     return $Call.ByID(698167876, profile, meta);
+}
+
+/**
+ * UpdateWorkspaceToken updates the personal access token stored for an existing profile.
+ */
+export function UpdateWorkspaceToken(profile: string, token: string): $CancellablePromise<void> {
+    return $Call.ByID(1228654927, profile, token);
 }

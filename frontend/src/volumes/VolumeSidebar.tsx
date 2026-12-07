@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SQLService, VolumeService, type VolumeSummary } from "../../bindings/dbx-desktop";
+import type { VisibilityPrefs } from "../../bindings/dbx-desktop/internal/settings/models";
 import { errorText } from "../lib";
 import { matches, shownCatalogs } from "../sql/catalogs";
+import { filterCatalogsByVisibility } from "../workspaces/model";
 import { VolIcon } from "./Icons";
 import { bookmarkDisplay, parseVolumePath } from "./paths";
 
@@ -20,6 +22,7 @@ export function VolumeSidebar(props: {
   defaultVolume: string;
   bookmarks: string[];
   visibleCatalogs: string[];
+  visibility?: VisibilityPrefs;
   onNavigate: (path: string, volumeInfo?: VolumeSummary) => void;
   onToggleBookmark: (path: string) => void;
 }) {
@@ -131,7 +134,11 @@ export function VolumeSidebar(props: {
   };
 
   const limited = !showAllCatalogs && visibleCatalogs.length > 0;
-  const baseCatalogs = limited ? shownCatalogs(catalogs.items, visibleCatalogs) : catalogs.items;
+  const baseCatalogs = filterCatalogsByVisibility(
+    limited ? shownCatalogs(catalogs.items, visibleCatalogs) : catalogs.items,
+    undefined,
+    showAllCatalogs ? undefined : props.visibility,
+  );
   const q = filter.trim();
 
   const matchingCatalogs = baseCatalogs.filter((c) => {

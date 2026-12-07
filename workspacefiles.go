@@ -121,6 +121,9 @@ func (s *SQLService) WorkspacePlaces(profile string) (WorkspacePlaces, error) {
 		return out, remoteErr(err)
 	}
 	out.Home = "/Users/" + me.UserName
+	if meta, err := s.store.Meta(profile); err == nil && meta.Execution.WorkspaceRootPath != "" {
+		out.Home = meta.Execution.WorkspaceRootPath
+	}
 	m := s.mirror(profile)
 	if out.LastFolder, _ = m.LastFolder(); out.LastFolder == "" {
 		out.LastFolder = out.Home

@@ -38,6 +38,94 @@ export interface DesktopPrefs {
 }
 
 /**
+ * ExecutionDefaults stores per-workspace execution defaults.
+ */
+export interface ExecutionDefaults {
+    "defaultWarehouseId"?: string;
+    "defaultClusterId"?: string;
+    "defaultCatalog"?: string;
+    "defaultSchema"?: string;
+    "rowLimit"?: number;
+    "workspaceRootPath"?: string;
+}
+
+/**
+ * ExplorerPrefs stores how the multi-workspace explorer groups, sorts, and displays workspaces.
+ */
+export interface ExplorerPrefs {
+    /**
+     * GroupBy is "none", "group", "auth", "security", "status", or "attr:<key>".
+     */
+    "groupBy"?: string;
+
+    /**
+     * SortBy is "name", "manual", "recent", "host", or "group".
+     */
+    "sortBy"?: string;
+
+    /**
+     * "comfortable" or "compact"
+     */
+    "density"?: string;
+    "showHost": boolean;
+    "showStatus": boolean;
+    "showAuth": boolean;
+    "badgeAttributes"?: string[] | null;
+    "collapsedGroups"?: string[] | null;
+    "customGroups"?: string[] | null;
+    "openWorkspaces"?: string[] | null;
+    "splitProfile"?: string;
+    "showHidden"?: boolean;
+}
+
+/**
+ * NavigationState remembers per-workspace navigation state in the app and explorer.
+ */
+export interface NavigationState {
+    "lastView"?: string;
+    "expanded"?: boolean;
+    "lastUsedAt"?: number;
+}
+
+/**
+ * SecurityPrefs stores per-workspace safety and guardrail preferences.
+ * When Customized is false, effective defaults derive from WorkspaceMeta.Prod.
+ */
+export interface SecurityPrefs {
+    /**
+     * Level is "standard", "elevated", "strict", or "read-only".
+     */
+    "level"?: string;
+    "readOnly"?: boolean;
+    "confirmWrites"?: boolean;
+
+    /**
+     * "", "confirm", "type-name"
+     */
+    "confirmDestructive"?: string;
+    "confirmComputeStart"?: boolean;
+
+    /**
+     * "", "edit", "ask", "disabled"
+     */
+    "genieMode"?: string;
+    "highlightBanner"?: boolean;
+    "customized"?: boolean;
+}
+
+/**
+ * VisibilityPrefs controls which views and resources are shown for a workspace.
+ */
+export interface VisibilityPrefs {
+    /**
+     * HiddenViews lists view IDs hidden by preference: "sql", "notebooks", "volumes", "insights".
+     */
+    "hiddenViews"?: string[] | null;
+    "hideSystemCatalogs"?: boolean;
+    "hiddenCatalogs"?: string[] | null;
+}
+
+/**
  * VolumePrefs remembers the volumes browser's last path and pinned folders for
  * one profile.
  */
@@ -54,4 +142,16 @@ export interface WorkspaceMeta {
     "color": string;
     "prod": boolean;
     "defaultVolume": string;
+    "description"?: string;
+    "group"?: string;
+    "tags"?: string[] | null;
+    "attributes"?: { [_ in string]?: string } | null;
+    "pinned"?: boolean;
+    "hidden"?: boolean;
+    "sortOrder"?: number;
+    "manualConnect"?: boolean;
+    "execution"?: ExecutionDefaults;
+    "security"?: SecurityPrefs;
+    "visibility"?: VisibilityPrefs;
+    "navigation"?: NavigationState;
 }

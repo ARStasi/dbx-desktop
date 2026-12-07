@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { WorkspaceService, type Workspace } from "../bindings/dbx-desktop";
 import type { WorkspaceMeta } from "../bindings/dbx-desktop/internal/settings/models";
 import { displayName, errorText, shortHost } from "./lib";
+import { effectiveSecurity, inferCloudProvider, securityPreset, type SecurityLevel } from "./workspaces/model";
 
 /** A modal built on the native dialog element, which handles focus and Esc. */
 export function Modal(props: {
@@ -40,14 +41,20 @@ export function Modal(props: {
 
 export function AddWorkspaceDialog(props: {
   cliReady: boolean;
+  existingGroups?: string[];
   onClose: () => void;
-  onAdded: () => void;
+  onAdded: (profile?: string) => void;
 }) {
   const [host, setHost] = useState("");
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
   const [method, setMethod] = useState<"oauth" | "token">(props.cliReady ? "oauth" : "token");
   const [token, setToken] = useState("");
+  const [showOrg, setShowOrg] = useState(false);
+  const [nickname, setNickname] = useState("");
+  const [group, setGroup] = useState("");
+  const [environment, setEnvironment] = useState("");
+  const [securityLevel, setSecurityLevel] = useState<SecurityLevel>("standard");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -66,13 +73,29 @@ export function AddWorkspaceDialog(props: {
     e.preventDefault();
     setError("");
     setBusy(true);
+    const trimmedName = name.trim();
     try {
       if (method === "oauth") {
-        await WorkspaceService.AddWorkspaceOAuth(host, name.trim());
+        await WorkspaceService.AddWorkspaceOAuth(host, trimmedName);
       } else {
-        await WorkspaceService.AddWorkspaceToken(host, name.trim(), token);
+        await WorkspaceService.AddWorkspaceToken(host, trimmedName, token);
       }
-      props.onAdded();
+      const cloud = inferCloudProvider(host);
+      const attrs: Record<string, string> = {};
+      if (environment.trim()) attrs.environment = environment.trim();
+      if (cloud) attrs.cloud = cloud;
+      if (nickname.trim() || group.trim() || Object.keys(attrs).length > 0 || securityLevel !== "standard") {
+        await WorkspaceService.UpdateMeta(trimmedName, {
+          nickname: nickname.trim(),
+          color: "",
+          prod: securityLevel === "strict",
+          defaultVolume: "",
+          group: group.trim(),
+          attributes: Object.keys(attrs).length > 0 ? attrs : null,
+          security: securityLevel !== "standard" ? securityPreset(securityLevel) : undefined,
+        });
+      }
+      props.onAdded(trimmedName);
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
@@ -170,6 +193,74 @@ export function AddWorkspaceDialog(props: {
                     sign-in stores no token there.
                   </span>
                 </div>
+              )}
+              <div className="field">
+                <button
+                  type="button"
+                  className="btn small"
+                  style={{ alignSelf: "flex-start" }}
+                  onClick={() => setShowOrg((v) => !v)}
+                >
+                  {showOrg ? "▾ Hide organization & safety options" : "▸ Organization & safety (optional)"}
+                </button>
+              </div>
+              {showOrg && (
+                <>
+                  <div className="ws-config-grid-2">
+                    <div className="field">
+                      <label htmlFor="add-nick">Display name</label>
+                      <input
+                        id="add-nick"
+                        className="input"
+                        placeholder={name || "Optional nickname"}
+                        value={nickname}
+                        onChange={(e) => setNickname(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="add-group">Group / Folder</label>
+                      <input
+                        id="add-group"
+                        className="input"
+                        list="add-group-list"
+                        placeholder="e.g. Finance, Customer A"
+                        value={group}
+                        onChange={(e) => setGroup(e.target.value)}
+                      />
+                      <datalist id="add-group-list">
+                        {(props.existingGroups ?? []).map((g) => (
+                          <option key={g} value={g} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+                  <div className="ws-config-grid-2">
+                    <div className="field">
+                      <label htmlFor="add-env">Environment / Classification</label>
+                      <input
+                        id="add-env"
+                        className="input"
+                        placeholder="dev, qa, staging, prod…"
+                        value={environment}
+                        onChange={(e) => setEnvironment(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="add-sec">Security policy</label>
+                      <select
+                        id="add-sec"
+                        className="input"
+                        value={securityLevel}
+                        onChange={(e) => setSecurityLevel(e.target.value as SecurityLevel)}
+                      >
+                        <option value="standard">Standard</option>
+                        <option value="elevated">Elevated (confirm writes)</option>
+                        <option value="strict">Strict / Production</option>
+                        <option value="read-only">Read-only</option>
+                      </select>
+                    </div>
+                  </div>
+                </>
               )}
             </>
           )}
@@ -308,8 +399,8 @@ export function RemoveWorkspaceDialog(props: {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // Production workspaces need the profile name typed out.
-  const confirmed = !ws.meta.prod || typed === ws.profile.name;
+  const requireTypeName = effectiveSecurity(ws.meta).confirmDestructive === "type-name";
+  const confirmed = !requireTypeName || typed === ws.profile.name;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -338,7 +429,7 @@ export function RemoveWorkspaceDialog(props: {
             The previous version of the file is kept next to it, with <span className="mono">.bak</span> added to
             its name.
           </p>
-          {ws.meta.prod && (
+          {requireTypeName && (
             <div className="field">
               <label htmlFor="remove-confirm">
                 Type <span className="mono">{ws.profile.name}</span> to confirm

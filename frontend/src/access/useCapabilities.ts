@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { AccessService, type Capabilities } from "../../bindings/dbx-desktop";
 import { errorText } from "../lib";
+
+export interface CapabilityRecord {
+  caps: Capabilities | null;
+  loading: boolean;
+  error: string;
+  loadedEpoch: number;
+}
 
 export type CapabilityState = {
   caps: Capabilities | null;
@@ -17,48 +24,100 @@ export type CapabilityState = {
   reload: () => void;
 };
 
-/** What the signed-in user can do in a workspace, checked against Databricks. */
-export function useCapabilities(profile: string | undefined, authEpoch: number): CapabilityState {
-  const [caps, setCaps] = useState<Capabilities | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const current = useRef(profile);
-  current.current = profile;
+const EMPTY_RECORD: CapabilityRecord = {
+  caps: null,
+  loading: false,
+  error: "",
+  loadedEpoch: -1,
+};
 
-  const load = useCallback(
-    async (refresh: boolean) => {
-      if (!profile) return;
-      setLoading(true);
-      try {
-        const c = await AccessService.Capabilities(profile, refresh);
-        if (current.current !== profile) return;
-        setCaps(c);
-        setError("");
-      } catch (e) {
-        if (current.current === profile) setError(errorText(e));
-      } finally {
-        if (current.current === profile) setLoading(false);
-      }
+let records: Record<string, CapabilityRecord> = {};
+const listeners = new Set<() => void>();
+const inFlight = new Map<string, Promise<void>>();
+
+function emit() {
+  for (const l of listeners) l();
+}
+
+function setRecord(profile: string, patch: Partial<CapabilityRecord>) {
+  const cur = records[profile] ?? EMPTY_RECORD;
+  records = { ...records, [profile]: { ...cur, ...patch } };
+  emit();
+}
+
+export function capabilityHas(caps: Capabilities | null | undefined, id: string, optIn = false): boolean {
+  if (!caps || caps.authError) return !optIn;
+  const f = (caps.features ?? []).find((x) => x.id === id);
+  return f ? f.available : !optIn;
+}
+
+export async function loadCapabilities(profile: string, authEpoch: number, refresh: boolean): Promise<void> {
+  const key = `${profile}:${refresh ? "1" : "0"}:${authEpoch}`;
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+
+  setRecord(profile, { loading: true });
+  const p = (async () => {
+    try {
+      const c = await AccessService.Capabilities(profile, refresh);
+      setRecord(profile, { caps: c, loading: false, error: "", loadedEpoch: authEpoch });
+    } catch (e) {
+      setRecord(profile, { loading: false, error: errorText(e), loadedEpoch: authEpoch });
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+  inFlight.set(key, p);
+  return p;
+}
+
+export function ensureCapabilities(profile: string, authEpoch = 0) {
+  const rec = records[profile];
+  if (rec && (rec.loading || (rec.loadedEpoch === authEpoch && rec.caps !== null))) return;
+  loadCapabilities(profile, authEpoch, authEpoch > 0 && rec?.loadedEpoch !== authEpoch).catch(() => {});
+}
+
+export function useAllCapabilities(): Record<string, CapabilityRecord> {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
     },
-    [profile],
+    () => records,
   );
+}
+
+/**
+ * What the signed-in user can do in a workspace, checked against Databricks.
+ * Backed by a shared per-workspace store so switching or viewing workspaces
+ * side-by-side keeps each workspace's capabilities loaded simultaneously.
+ */
+export function useCapabilities(profile: string | undefined, authEpoch: number): CapabilityState {
+  const all = useAllCapabilities();
+  const rec = profile ? all[profile] ?? EMPTY_RECORD : EMPTY_RECORD;
 
   useEffect(() => {
-    setCaps(null);
-    // A new sign-in can change who the user is, so check from scratch.
-    load(authEpoch > 0);
-  }, [load, authEpoch]);
+    if (!profile) return;
+    ensureCapabilities(profile, authEpoch);
+  }, [profile, authEpoch]);
 
   const has = useCallback(
-    (id: string, optIn = false) => {
-      if (!caps || caps.authError) return !optIn;
-      const f = (caps.features ?? []).find((x) => x.id === id);
-      return f ? f.available : !optIn;
-    },
-    [caps],
+    (id: string, optIn = false) => capabilityHas(rec.caps, id, optIn),
+    [rec.caps],
   );
 
-  const recheck = useCallback(() => load(true), [load]);
-  const reload = useCallback(() => load(false), [load]);
-  return useMemo(() => ({ caps, loading, error, has, recheck, reload }), [caps, loading, error, has, recheck, reload]);
+  const recheck = useCallback(() => {
+    if (profile) loadCapabilities(profile, authEpoch, true).catch(() => {});
+  }, [profile, authEpoch]);
+
+  const reload = useCallback(() => {
+    if (profile) loadCapabilities(profile, authEpoch, false).catch(() => {});
+  }, [profile, authEpoch]);
+
+  return useMemo(
+    () => ({ caps: rec.caps, loading: rec.loading, error: rec.error, has, recheck, reload }),
+    [rec.caps, rec.loading, rec.error, has, recheck, reload],
+  );
 }

@@ -12,12 +12,83 @@ import (
 	"sync"
 )
 
+// ExecutionDefaults stores per-workspace execution defaults.
+type ExecutionDefaults struct {
+	DefaultWarehouseID string `json:"defaultWarehouseId,omitempty"`
+	DefaultClusterID   string `json:"defaultClusterId,omitempty"`
+	DefaultCatalog     string `json:"defaultCatalog,omitempty"`
+	DefaultSchema      string `json:"defaultSchema,omitempty"`
+	RowLimit           int    `json:"rowLimit,omitempty"`
+	WorkspaceRootPath  string `json:"workspaceRootPath,omitempty"`
+}
+
+// SecurityPrefs stores per-workspace safety and guardrail preferences.
+// When Customized is false, effective defaults derive from WorkspaceMeta.Prod.
+type SecurityPrefs struct {
+	// Level is "standard", "elevated", "strict", or "read-only".
+	Level               string `json:"level,omitempty"`
+	ReadOnly            bool   `json:"readOnly,omitempty"`
+	ConfirmWrites       bool   `json:"confirmWrites,omitempty"`
+	ConfirmDestructive  string `json:"confirmDestructive,omitempty"` // "", "confirm", "type-name"
+	ConfirmComputeStart bool   `json:"confirmComputeStart,omitempty"`
+	GenieMode           string `json:"genieMode,omitempty"` // "", "edit", "ask", "disabled"
+	HighlightBanner     bool   `json:"highlightBanner,omitempty"`
+	Customized          bool   `json:"customized,omitempty"`
+}
+
+// VisibilityPrefs controls which views and resources are shown for a workspace.
+type VisibilityPrefs struct {
+	// HiddenViews lists view IDs hidden by preference: "sql", "notebooks", "volumes", "insights".
+	HiddenViews        []string `json:"hiddenViews,omitempty"`
+	HideSystemCatalogs bool     `json:"hideSystemCatalogs,omitempty"`
+	HiddenCatalogs     []string `json:"hiddenCatalogs,omitempty"`
+}
+
+// NavigationState remembers per-workspace navigation state in the app and explorer.
+type NavigationState struct {
+	LastView   string `json:"lastView,omitempty"`
+	Expanded   bool   `json:"expanded,omitempty"`
+	LastUsedAt int64  `json:"lastUsedAt,omitempty"`
+}
+
 // WorkspaceMeta is the app's own metadata for one profile.
 type WorkspaceMeta struct {
 	Nickname      string `json:"nickname"`
 	Color         string `json:"color"`
 	Prod          bool   `json:"prod"`
 	DefaultVolume string `json:"defaultVolume"`
+
+	Description   string            `json:"description,omitempty"`
+	Group         string            `json:"group,omitempty"`
+	Tags          []string          `json:"tags,omitempty"`
+	Attributes    map[string]string `json:"attributes,omitempty"`
+	Pinned        bool              `json:"pinned,omitempty"`
+	Hidden        bool              `json:"hidden,omitempty"`
+	SortOrder     int               `json:"sortOrder,omitempty"`
+	ManualConnect bool              `json:"manualConnect,omitempty"`
+
+	Execution  ExecutionDefaults `json:"execution,omitempty"`
+	Security   SecurityPrefs     `json:"security,omitempty"`
+	Visibility VisibilityPrefs   `json:"visibility,omitempty"`
+	Navigation NavigationState   `json:"navigation,omitempty"`
+}
+
+// ExplorerPrefs stores how the multi-workspace explorer groups, sorts, and displays workspaces.
+type ExplorerPrefs struct {
+	// GroupBy is "none", "group", "auth", "security", "status", or "attr:<key>".
+	GroupBy         string   `json:"groupBy,omitempty"`
+	// SortBy is "name", "manual", "recent", "host", or "group".
+	SortBy          string   `json:"sortBy,omitempty"`
+	Density         string   `json:"density,omitempty"` // "comfortable" or "compact"
+	ShowHost        bool     `json:"showHost"`
+	ShowStatus      bool     `json:"showStatus"`
+	ShowAuth        bool     `json:"showAuth"`
+	BadgeAttributes []string `json:"badgeAttributes,omitempty"`
+	CollapsedGroups []string `json:"collapsedGroups,omitempty"`
+	CustomGroups    []string `json:"customGroups,omitempty"`
+	OpenWorkspaces  []string `json:"openWorkspaces,omitempty"`
+	SplitProfile    string   `json:"splitProfile,omitempty"`
+	ShowHidden      bool     `json:"showHidden,omitempty"`
 }
 
 // SQLState is what the SQL scratchpad remembers for one profile.
@@ -76,6 +147,49 @@ type data struct {
 	Volumes    map[string]VolumePrefs   `json:"volumes,omitempty"`
 	CloudWatch map[string][]string      `json:"cloudWatch,omitempty"`
 	Desktop    *DesktopPrefs            `json:"desktop,omitempty"`
+	Explorer   *ExplorerPrefs           `json:"explorer,omitempty"`
+}
+
+func defaultExplorerPrefs() ExplorerPrefs {
+	return ExplorerPrefs{
+		GroupBy:    "group",
+		SortBy:     "name",
+		Density:    "comfortable",
+		ShowHost:   true,
+		ShowStatus: true,
+		ShowAuth:   false,
+	}
+}
+
+func (s *Store) Explorer() (ExplorerPrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if d.Explorer == nil {
+		return defaultExplorerPrefs(), err
+	}
+	p := *d.Explorer
+	if p.GroupBy == "" {
+		p.GroupBy = "group"
+	}
+	if p.SortBy == "" {
+		p.SortBy = "name"
+	}
+	if p.Density == "" {
+		p.Density = "comfortable"
+	}
+	return p, err
+}
+
+func (s *Store) SetExplorer(p ExplorerPrefs) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	d.Explorer = &p
+	return s.write(d)
 }
 
 func (s *Store) Desktop() (DesktopPrefs, error) {
@@ -242,6 +356,46 @@ func (s *Store) SetMeta(profile string, m WorkspaceMeta) error {
 	return s.write(d)
 }
 
+// Meta returns the saved metadata for one profile.
+func (s *Store) Meta(profile string) (WorkspaceMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	return d.Workspaces[profile], err
+}
+
+// PatchNavigation updates only the navigation state of a profile without overwriting other metadata.
+func (s *Store) PatchNavigation(profile string, nav NavigationState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	m := d.Workspaces[profile]
+	if nav.LastView != "" {
+		m.Navigation.LastView = nav.LastView
+	}
+	m.Navigation.Expanded = nav.Expanded
+	if nav.LastUsedAt > 0 {
+		m.Navigation.LastUsedAt = nav.LastUsedAt
+	}
+	d.Workspaces[profile] = m
+	return s.write(d)
+}
+
+// UpdateAllMeta lets callers atomically update metadata across multiple profiles (e.g. reorder or bulk group assignment).
+func (s *Store) UpdateAllMeta(fn func(map[string]WorkspaceMeta)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	fn(d.Workspaces)
+	return s.write(d)
+}
+
 // SetActive records the last active profile.
 func (s *Store) SetActive(profile string) error {
 	s.mu.Lock()
@@ -269,6 +423,18 @@ func (s *Store) Forget(profile string) error {
 	delete(d.Volumes, profile)
 	if d.Active == profile {
 		d.Active = ""
+	}
+	if d.Explorer != nil {
+		filtered := make([]string, 0, len(d.Explorer.OpenWorkspaces))
+		for _, p := range d.Explorer.OpenWorkspaces {
+			if p != profile {
+				filtered = append(filtered, p)
+			}
+		}
+		d.Explorer.OpenWorkspaces = filtered
+		if d.Explorer.SplitProfile == profile {
+			d.Explorer.SplitProfile = ""
+		}
 	}
 	return s.write(d)
 }

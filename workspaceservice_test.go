@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"dbx-desktop/internal/dbcfg"
+	"dbx-desktop/internal/settings"
 )
 
 func TestResolveActive(t *testing.T) {
@@ -53,5 +54,52 @@ func TestCleanErr(t *testing.T) {
 		if got := cleanErr(errors.New(in)); got != want {
 			t.Errorf("cleanErr(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestSanitizeWorkspaceMeta(t *testing.T) {
+	in := settings.WorkspaceMeta{
+		Nickname:      "  Prod EU  ",
+		Group:         "  Finance  ",
+		Description:   "  Main EU workspace  ",
+		DefaultVolume: "  main.raw.drop  ",
+		Tags:          []string{" pii ", "PII", "", "critical"},
+		Attributes: map[string]string{
+			" environment ": " prod ",
+			"empty":         "   ",
+			"":              "ignored",
+		},
+		Execution: settings.ExecutionDefaults{
+			DefaultCatalog: " main ",
+			DefaultSchema:  " gold ",
+			RowLimit:       -5,
+		},
+		Security: settings.SecurityPrefs{
+			Customized: true,
+			Level:      "strict",
+		},
+		Visibility: settings.VisibilityPrefs{
+			HiddenViews:    []string{" Insights ", "insights", ""},
+			HiddenCatalogs: []string{" sandbox ", "sandbox"},
+		},
+	}
+	got := sanitizeWorkspaceMeta(in)
+	if got.Nickname != "Prod EU" || got.Group != "Finance" || got.Description != "Main EU workspace" || got.DefaultVolume != "main.raw.drop" {
+		t.Fatalf("strings not trimmed: %+v", got)
+	}
+	if !slices.Equal(got.Tags, []string{"pii", "critical"}) {
+		t.Fatalf("tags: %v", got.Tags)
+	}
+	if len(got.Attributes) != 1 || got.Attributes["environment"] != "prod" {
+		t.Fatalf("attributes: %v", got.Attributes)
+	}
+	if got.Execution.DefaultCatalog != "main" || got.Execution.DefaultSchema != "gold" || got.Execution.RowLimit != 0 {
+		t.Fatalf("execution: %+v", got.Execution)
+	}
+	if !got.Prod {
+		t.Fatal("strict security level should sync Prod=true")
+	}
+	if !slices.Equal(got.Visibility.HiddenViews, []string{"insights"}) || !slices.Equal(got.Visibility.HiddenCatalogs, []string{"sandbox"}) {
+		t.Fatalf("visibility: %+v", got.Visibility)
 	}
 }

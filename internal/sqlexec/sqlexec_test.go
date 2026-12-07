@@ -221,3 +221,27 @@ func TestRunServerSideCancel(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+func TestRunWithOptionsAppliesCatalogSchemaAndRowLimit(t *testing.T) {
+	f := &fake{responses: map[string][]string{post: {`{
+		"statement_id": "s9",
+		"status": {"state": "SUCCEEDED"},
+		"manifest": {"schema": {"columns": [{"name": "c", "type_text": "INT"}]}},
+		"result": {"data_array": [["1"], ["2"], ["3"]]}
+	}`}}}
+	res := RunWithOptions(context.Background(), f, "wh1", "SELECT 1", Options{
+		Catalog:  " finance ",
+		Schema:   " gold ",
+		RowLimit: 2,
+	})
+	if res.Status != "SUCCEEDED" || len(res.Rows) != 2 || !res.Truncated {
+		t.Fatalf("res: %+v", res)
+	}
+	req, ok := f.requests[0].(executeRequest)
+	if !ok {
+		t.Fatalf("request type %T", f.requests[0])
+	}
+	if req.Catalog != "finance" || req.Schema != "gold" || req.RowLimit != 2 {
+		t.Fatalf("request: %+v", req)
+	}
+}

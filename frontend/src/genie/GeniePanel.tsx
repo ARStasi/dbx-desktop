@@ -61,6 +61,8 @@ export function GeniePanel(props: {
   profile: string;
   workspaceName: string;
   isProd: boolean;
+  readOnly?: boolean;
+  defaultMode?: GenieMode;
   docKey: string;
   fileName: string;
   contextBadges: GenieContextBadge[];
@@ -97,7 +99,12 @@ export function GeniePanel(props: {
   const [doctorErr, setDoctorErr] = useState("");
   const [checkingDoctor, setCheckingDoctor] = useState(false);
 
-  const [mode, setMode] = useState<GenieMode>(() => (isProd ? "ask" : "edit"));
+  const [mode, setMode] = useState<GenieMode>(() =>
+    props.readOnly ? "ask" : props.defaultMode ?? (isProd ? "ask" : "edit"),
+  );
+  useEffect(() => {
+    if (props.readOnly && mode === "edit") setMode("ask");
+  }, [props.readOnly, mode]);
   const [threads, setThreads] = useState<Record<string, GenieThread>>({});
   const [undoByDoc, setUndoByDoc] = useState<Record<string, { filePath: string; previous: string; label: string }>>({});
   const [draft, setDraft] = useState("");
@@ -355,8 +362,13 @@ export function GeniePanel(props: {
             <button
               type="button"
               aria-pressed={mode === "edit"}
-              onClick={() => setMode("edit")}
-              title="Workspace-write sandbox: Genie can directly edit the active file"
+              disabled={!!props.readOnly}
+              onClick={() => !props.readOnly && setMode("edit")}
+              title={
+                props.readOnly
+                  ? "Edit mode is disabled by this workspace's security policy"
+                  : "Workspace-write sandbox: Genie can directly edit the active file"
+              }
             >
               Edit
             </button>

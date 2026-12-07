@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -22,7 +23,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	active, ws, err = s.Snapshot()
-	if err != nil || active != "prod" || ws["prod"] != m {
+	if err != nil || active != "prod" || !reflect.DeepEqual(ws["prod"], m) {
 		t.Fatalf("after save: %q %v %v", active, ws, err)
 	}
 
@@ -172,5 +173,87 @@ func TestVolumePrefs(t *testing.T) {
 	}
 	if got, _ := s.Volumes("dev"); got.LastPath != "" || len(got.Bookmarks) != 0 {
 		t.Fatalf("after forget: %+v", got)
+	}
+}
+
+func TestExplorerAndRichWorkspaceMeta(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := New(path)
+
+	def, err := s.Explorer()
+	if err != nil || def.GroupBy != "group" || def.SortBy != "name" || def.Density != "comfortable" || !def.ShowHost || !def.ShowStatus {
+		t.Fatalf("defaults: %+v %v", def, err)
+	}
+
+	m := WorkspaceMeta{
+		Nickname:      "EU Finance Prod",
+		Color:         "#2272B4",
+		Prod:          true,
+		Group:         "Finance",
+		Description:   "Primary EU finance lakehouse",
+		Tags:          []string{"pii", "critical"},
+		Attributes:    map[string]string{"environment": "prod", "region": "eu-west", "cloud": "aws"},
+		Pinned:        true,
+		ManualConnect: true,
+		Execution: ExecutionDefaults{
+			DefaultWarehouseID: "wh-123",
+			DefaultClusterID:   "serverless",
+			DefaultCatalog:     "finance_prod",
+			DefaultSchema:      "gold",
+			RowLimit:           2500,
+		},
+		Security: SecurityPrefs{
+			Level:               "strict",
+			ConfirmWrites:       true,
+			ConfirmDestructive:  "type-name",
+			ConfirmComputeStart: true,
+			GenieMode:           "ask",
+			HighlightBanner:     true,
+			Customized:          true,
+		},
+		Visibility: VisibilityPrefs{
+			HiddenViews:        []string{"insights"},
+			HideSystemCatalogs: true,
+			HiddenCatalogs:     []string{"sandbox"},
+		},
+	}
+	if err := s.SetMeta("eu-fin", m); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PatchNavigation("eu-fin", NavigationState{LastView: "sql", Expanded: true, LastUsedAt: 42}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := New(path).Meta("eu-fin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Group != "Finance" || got.Execution.DefaultCatalog != "finance_prod" || got.Navigation.LastView != "sql" || !got.Navigation.Expanded || got.Navigation.LastUsedAt != 42 {
+		t.Fatalf("got %+v", got)
+	}
+
+	exp := ExplorerPrefs{
+		GroupBy:        "attr:region",
+		SortBy:         "recent",
+		Density:        "compact",
+		ShowHost:       false,
+		ShowStatus:     true,
+		OpenWorkspaces: []string{"eu-fin", "dev"},
+		SplitProfile:   "eu-fin",
+	}
+	if err := s.SetExplorer(exp); err != nil {
+		t.Fatal(err)
+	}
+	gotExp, err := New(path).Explorer()
+	if err != nil || !reflect.DeepEqual(gotExp, exp) {
+		t.Fatalf("explorer: got %+v want %+v err %v", gotExp, exp, err)
+	}
+
+	// Forgetting a workspace removes it from OpenWorkspaces and SplitProfile too.
+	if err := s.Forget("eu-fin"); err != nil {
+		t.Fatal(err)
+	}
+	gotExp, _ = New(path).Explorer()
+	if len(gotExp.OpenWorkspaces) != 1 || gotExp.OpenWorkspaces[0] != "dev" || gotExp.SplitProfile != "" {
+		t.Fatalf("after forget explorer: %+v", gotExp)
 	}
 }

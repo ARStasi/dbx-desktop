@@ -257,6 +257,11 @@ func (s *NotebookService) State(profile string) (NotebookViewState, error) {
 		return out, err
 	}
 	out.ClusterID = st.ClusterID
+	if out.ClusterID == "" {
+		if meta, err := s.store.Meta(profile); err == nil && meta.Execution.DefaultClusterID != "" {
+			out.ClusterID = meta.Execution.DefaultClusterID
+		}
+	}
 	out.Trash = queries.HasTrash()
 	for _, p := range st.Tabs {
 		tab, err := s.OpenNotebook(p)
@@ -893,6 +898,9 @@ func (s *NotebookService) NotebookPlaces(profile string) (WorkspacePlaces, error
 		return out, remoteErr(err)
 	}
 	out.Home = "/Users/" + me.UserName
+	if meta, err := s.store.Meta(profile); err == nil && meta.Execution.WorkspaceRootPath != "" {
+		out.Home = meta.Execution.WorkspaceRootPath
+	}
 	m := s.mirror(profile)
 	if out.LastFolder, _ = m.LastFolder(); out.LastFolder == "" {
 		out.LastFolder = out.Home

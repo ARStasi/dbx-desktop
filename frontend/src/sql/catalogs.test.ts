@@ -114,10 +114,9 @@ test("data files insert a read, other files their path", () => {
   });
 });
 
-test("columns, schemas and catalogs insert their name", () => {
+test("columns insert their name", () => {
   assert.deepEqual(catalogSnippet({ kind: "column", name: "order id" }, "sql"), { text: "`order id`", block: false });
-  assert.equal(catalogSnippet({ kind: "schema", catalog: "main", schema: "sales" }, "python").text, "main.sales");
-  assert.equal(catalogSnippet({ kind: "catalog", catalog: "main" }, "sql").text, "main");
+  assert.deepEqual(catalogSnippet({ kind: "column", name: "order id" }, "text"), { text: "order id", block: false });
 });
 
 test("a block goes on lines of its own", () => {

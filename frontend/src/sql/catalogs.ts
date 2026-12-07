@@ -79,8 +79,6 @@ export function volumeOpenTarget(path: string, isDir: boolean): string {
 
 /** Something picked in the catalog tree to insert into an editor. */
 export type CatalogItem =
-  | { kind: "catalog"; catalog: string }
-  | { kind: "schema"; catalog: string; schema: string }
   | { kind: "table"; catalog: string; schema: string; table: string }
   | { kind: "column"; name: string }
   | { kind: "volume" | "folder" | "file"; path: string };
@@ -140,17 +138,13 @@ function pyString(s: string): string {
 
 /**
  * What to insert for a catalog item: tables, volumes, folders and readable
- * files come as a starter query or command; catalogs, schemas, columns and
- * other files as their name or path.
+ * files come as a starter query or command; columns and other files as their
+ * name or path.
  */
 export function catalogSnippet(item: CatalogItem, lang: SnippetLanguage): Snippet {
   const word = (text: string): Snippet => ({ text, block: false });
   const block = (text: string): Snippet => ({ text, block: true });
   switch (item.kind) {
-    case "catalog":
-      return word(lang === "text" ? item.catalog : qualified(item.catalog));
-    case "schema":
-      return word(lang === "text" ? `${item.catalog}.${item.schema}` : qualified(item.catalog, item.schema));
     case "column":
       return word(lang === "text" ? item.name : qualified(item.name));
     case "table": {

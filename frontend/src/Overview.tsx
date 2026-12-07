@@ -3,12 +3,15 @@ import { WorkspaceService, type Overview as OverviewData, type Workspace } from 
 import { AccessCard } from "./access/AccessCard";
 import type { CapabilityState } from "./access/useCapabilities";
 import { displayName, errorText, openExternal, relativeTime, stateLabel } from "./lib";
+import { markConnected, markConnectionError } from "./workspaces/connectionStore";
+import { effectiveSecurity, formatAttributeLabel, securityBadgeLabel } from "./workspaces/model";
 
 const REFRESH_MS = 60_000;
 
 export function Overview(props: {
   workspace: Workspace;
   onSignIn: (ws: Workspace) => void;
+  onConfigure?: (ws: Workspace) => void;
   authEpoch: number;
   capabilities: CapabilityState;
 }) {
@@ -29,9 +32,17 @@ export function Overview(props: {
       if (current.current !== profile) return;
       setData(o);
       setError("");
+      if (o.authError) {
+        const lower = o.authError.toLowerCase();
+        markConnectionError(profile, o.authError, lower.includes("expired") || lower.includes("sign-in"));
+      } else {
+        markConnected(profile, o.user);
+      }
     } catch (e) {
       if (current.current !== profile) return;
-      setError(errorText(e));
+      const msg = errorText(e);
+      setError(msg);
+      markConnectionError(profile, msg, false);
     } finally {
       if (current.current === profile) setLoading(false);
     }
@@ -52,6 +63,16 @@ export function Overview(props: {
   const failed = data?.failedRuns ?? [];
   const warehouses = data?.warehouses ?? [];
   const running = warehouses.filter((w) => w.state === "RUNNING").length;
+  const sec = effectiveSecurity(ws.meta);
+  const secLabel = securityBadgeLabel(sec, ws.meta.prod);
+  const attrs = Object.entries(ws.meta.attributes ?? {}).filter(([, v]) => !!v);
+  const execDefaults = [
+    ws.meta.execution?.defaultCatalog
+      ? `Context: ${ws.meta.execution.defaultCatalog}${ws.meta.execution.defaultSchema ? `.${ws.meta.execution.defaultSchema}` : ""}`
+      : "",
+    ws.meta.defaultVolume ? `Volume: ${ws.meta.defaultVolume}` : "",
+    ws.meta.execution?.rowLimit ? `Row cap: ${ws.meta.execution.rowLimit.toLocaleString()}` : "",
+  ].filter(Boolean);
 
   return (
     <div className="page">
@@ -59,14 +80,41 @@ export function Overview(props: {
         <div>
           <h1>{displayName(ws)}</h1>
           <p className="muted">
-            {data?.user ? `Signed in as ${data.user}` : loading ? "Connecting…" : " "}
+            {data?.user ? `Signed in as ${data.user}` : loading ? "Connecting…" : "\u00a0"}
+            {ws.meta.description ? ` · ${ws.meta.description}` : ""}
           </p>
+          {(ws.meta.group || attrs.length > 0 || (ws.meta.tags?.length ?? 0) > 0 || execDefaults.length > 0) && (
+            <div className="ws-dir-meta" style={{ marginTop: 6 }}>
+              {ws.meta.group && <span className="ws-attr-chip">Group: {ws.meta.group}</span>}
+              {secLabel && (
+                <span className={`badge ${sec.readOnly ? "ro" : sec.level === "elevated" ? "warn" : "prod"}`}>
+                  {sec.readOnly ? "Read-only" : secLabel === "Prod" ? "Production" : secLabel}
+                </span>
+              )}
+              {attrs.map(([k, v]) => (
+                <span key={k} className="ws-attr-chip">
+                  {formatAttributeLabel(k)}: {v}
+                </span>
+              ))}
+              {(ws.meta.tags ?? []).map((t) => (
+                <span key={t} className="ws-attr-chip">#{t}</span>
+              ))}
+              {execDefaults.map((d) => (
+                <span key={d} className="ws-attr-chip mono">{d}</span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="row">
           {data && <span className="muted">Updated {relativeTime(data.fetchedAt)}</span>}
           <button className="btn" onClick={load} disabled={loading}>
             {loading ? "Refreshing…" : "Refresh"}
           </button>
+          {props.onConfigure && (
+            <button className="btn" onClick={() => props.onConfigure?.(ws)}>
+              Configure
+            </button>
+          )}
           <button className="btn" onClick={() => openExternal(ws.profile.host)}>
             Open in Databricks
           </button>

@@ -7,7 +7,8 @@ import { ConfirmDialog } from "../dialogs";
 import { GenieIcon, GeniePanel, type GenieContextBadge, type GenieRunContext } from "../genie/GeniePanel";
 import type { GenieMode } from "../genie/model";
 import { displayName, errorText, relativeTime, shortHost, stateLabel } from "../lib";
-import { classify, needsConfirm, type Risk } from "../sqlsplit";
+import { classify, type Risk } from "../sqlsplit";
+import { effectiveSecurity, isSqlBlocked, needsSqlConfirm, requiresTypedConfirmation } from "../workspaces/model";
 import { catalogSnippet } from "./catalogs";
 import { CatalogTree } from "./CatalogTree";
 import { toCSV } from "./csv";
@@ -101,6 +102,8 @@ export function SqlView(props: {
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
+  const sec = effectiveSecurity(ws.meta);
+  const genieDisabled = sec.genieMode === "disabled";
 
   const [loaded, setLoaded] = useState(false);
   const [dir, setDir] = useState("");
@@ -513,6 +516,7 @@ export function SqlView(props: {
         if (document.querySelector("dialog[open]") || !active) return;
         saveRef.current(active);
       } else if (k === "i") {
+        if (genieDisabled) return;
         e.preventDefault();
         if (document.querySelector("dialog[open]")) return;
         setGenieOpen((o) => !o);
@@ -520,7 +524,7 @@ export function SqlView(props: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props.visible, active]);
+  }, [props.visible, active, genieDisabled]);
 
   const pickFile = async () => {
     try {
@@ -659,7 +663,11 @@ export function SqlView(props: {
     }
     setNotice("");
     const risk = classify(statement);
-    if (needsConfirm(risk, ws.meta.prod)) {
+    if (isSqlBlocked(risk, sec)) {
+      setNotice("This workspace is in read-only mode. Write and destructive statements are blocked.");
+      return;
+    }
+    if (needsSqlConfirm(risk, sec)) {
       setAsk({ kind: "run", statement, risk });
     } else {
       execute(statement);
@@ -827,6 +835,7 @@ export function SqlView(props: {
           profile={profile}
           authEpoch={props.authEpoch}
           includeVolumes={props.includeVolumes}
+          visibility={ws.meta.visibility}
           hidden={side !== "catalog"}
           onInsert={(item) => {
             const snip = catalogSnippet(item, "sql");
@@ -1038,10 +1047,19 @@ export function SqlView(props: {
           {warehouse && (
             <span className={warehouse.state === "RUNNING" ? "badge warn" : "badge"}>{stateLabel(warehouse.state)}</span>
           )}
+          {ws.meta.execution?.defaultCatalog && (
+            <span
+              className="ws-attr-chip mono"
+              title="Default SQL catalog/schema context for this workspace"
+            >
+              {ws.meta.execution.defaultCatalog}
+              {ws.meta.execution.defaultSchema ? `.${ws.meta.execution.defaultSchema}` : ""}
+            </span>
+          )}
           {canStart && (
             <button
               className="btn small"
-              onClick={() => (ws.meta.prod ? setAsk({ kind: "start", wh: warehouse }) : warehouseAction("start", warehouse))}
+              onClick={() => (sec.confirmComputeStart ? setAsk({ kind: "start", wh: warehouse }) : warehouseAction("start", warehouse))}
             >
               Start
             </button>
@@ -1051,14 +1069,16 @@ export function SqlView(props: {
               Stop
             </button>
           )}
-          <button
-            className="btn genie-toggle"
-            aria-pressed={genieOpen}
-            onClick={() => setGenieOpen((o) => !o)}
-            title={`Toggle Genie Code CLI assistant (${GENIE_KEYS})`}
-          >
-            <GenieIcon className="genie-spark" /> Genie <span className="keys">{GENIE_KEYS}</span>
-          </button>
+          {!genieDisabled && (
+            <button
+              className="btn genie-toggle"
+              aria-pressed={genieOpen}
+              onClick={() => setGenieOpen((o) => !o)}
+              title={`Toggle Genie Code CLI assistant (${GENIE_KEYS})`}
+            >
+              <GenieIcon className="genie-spark" /> Genie <span className="keys">{GENIE_KEYS}</span>
+            </button>
+          )}
         </div>
 
         {activeTab && !activeTab.remote && (
@@ -1156,18 +1176,20 @@ export function SqlView(props: {
             <div className="result-error" role="alert">
               <div className="result-error-head">
                 <strong>The statement failed</strong>
-                <button
-                  className="btn small"
-                  onClick={() => {
-                    setGenieOpen(true);
-                    setGenieQueue({
-                      id: crypto.randomUUID(),
-                      prompt: "Fix the SQL error from the most recent run and explain what caused it.",
-                    });
-                  }}
-                >
-                  Fix with Genie
-                </button>
+                {!genieDisabled && (
+                  <button
+                    className="btn small"
+                    onClick={() => {
+                      setGenieOpen(true);
+                      setGenieQueue({
+                        id: crypto.randomUUID(),
+                        prompt: "Fix the SQL error from the most recent run and explain what caused it.",
+                      });
+                    }}
+                  >
+                    Fix with Genie
+                  </button>
+                )}
               </div>
               <pre>{result.error}</pre>
             </div>
@@ -1206,12 +1228,14 @@ export function SqlView(props: {
         </div>
       </section>
 
-      {genieOpen && (
+      {genieOpen && !genieDisabled && (
         <GeniePanel
           surface="sql"
           profile={profile}
           workspaceName={displayName(ws)}
-          isProd={ws.meta.prod}
+          isProd={sec.isStrictOrProd}
+          readOnly={sec.readOnly || sec.genieMode === "ask"}
+          defaultMode={sec.genieMode === "edit" ? "edit" : "ask"}
           docKey={activeTab?.path ?? ""}
           fileName={activeTab?.name ?? ""}
           contextBadges={genieBadges}
@@ -1232,10 +1256,10 @@ export function SqlView(props: {
 
       {ask?.kind === "run" && (
         <ConfirmDialog
-          title={ask.risk === "destructive" ? "Run this destructive statement?" : "Run this statement on production?"}
+          title={ask.risk === "destructive" ? "Run this destructive statement?" : "Run this data-changing statement?"}
           confirmLabel="Run statement"
           danger
-          requireText={ws.meta.prod && ask.risk === "destructive" ? ws.profile.name : undefined}
+          requireText={requiresTypedConfirmation(ask.risk, sec) ? ws.profile.name : undefined}
           onClose={() => setAsk(null)}
           onConfirm={() => {
             const s = ask.statement;
@@ -1258,7 +1282,7 @@ export function SqlView(props: {
           title={`Stop ${ask.wh.name}?`}
           confirmLabel="Stop warehouse"
           danger
-          requireText={ws.meta.prod ? ws.profile.name : undefined}
+          requireText={sec.confirmDestructive === "type-name" ? ws.profile.name : undefined}
           onClose={() => setAsk(null)}
           onConfirm={() => {
             const wh = ask.wh;

@@ -15,7 +15,8 @@ import { ConfirmDialog } from "../dialogs";
 import { GenieIcon, GeniePanel, type GenieContextBadge, type GenieRunContext } from "../genie/GeniePanel";
 import { notebookCellSourceFromBlock, type GenieMode } from "../genie/model";
 import { displayName, errorText, relativeTime, shortHost, stateLabel } from "../lib";
-import { classify, needsConfirm, type Risk } from "../sqlsplit";
+import { classify, type Risk } from "../sqlsplit";
+import { effectiveSecurity, isSqlBlocked, needsSqlConfirm, requiresTypedConfirmation } from "../workspaces/model";
 import { catalogSnippet, type CatalogItem } from "../sql/catalogs";
 import { CatalogTree } from "../sql/CatalogTree";
 import { HistoryPanel } from "../sql/HistoryPanel";
@@ -177,6 +178,8 @@ export function NotebookView(props: {
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
+  const sec = effectiveSecurity(ws.meta);
+  const genieDisabled = sec.genieMode === "disabled";
 
   const [loaded, setLoaded] = useState(false);
   const [dir, setDir] = useState("");
@@ -844,6 +847,7 @@ export function NotebookView(props: {
         if (document.querySelector("dialog[open]") || !active) return;
         saveRef.current(active);
       } else if (k === "i") {
+        if (genieDisabled) return;
         e.preventDefault();
         if (document.querySelector("dialog[open]")) return;
         setGenieOpen((o) => !o);
@@ -851,7 +855,7 @@ export function NotebookView(props: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props.visible, active]);
+  }, [props.visible, active, genieDisabled]);
 
   // ---------- Cells ----------
 
@@ -1060,8 +1064,8 @@ export function NotebookView(props: {
     setNotice("");
     const startsCluster = !serverless && !!cluster && (cluster.state === "TERMINATED" || cluster.state === "ERROR");
     if (
-      ws.meta.prod &&
-      (startsCluster || (sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`)))
+      (startsCluster && sec.confirmComputeStart) ||
+      (sec.isStrictOrProd && sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`))
     ) {
       setAsk({ kind: "prod-run", path, ids: [], compute, startsCluster, scriptCode: code });
       return;
@@ -1081,8 +1085,8 @@ export function NotebookView(props: {
     setNotice("");
     const startsCluster = !serverless && !!cluster && (cluster.state === "TERMINATED" || cluster.state === "ERROR");
     if (
-      ws.meta.prod &&
-      (startsCluster || (sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`)))
+      (startsCluster && sec.confirmComputeStart) ||
+      (sec.isStrictOrProd && sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`))
     ) {
       setAsk({ kind: "prod-run", path, ids, compute, startsCluster });
       return;
@@ -1100,7 +1104,11 @@ export function NotebookView(props: {
       if (plan?.kind !== "sql") continue;
       for (const s of plan.statements) {
         const risk = classify(s);
-        if (needsConfirm(risk, ws.meta.prod) && (!worst || risk === "destructive")) worst = { statement: s, risk };
+        if (isSqlBlocked(risk, sec)) {
+          setNotice("This workspace is in read-only mode. Write and destructive %sql statements are blocked.");
+          return;
+        }
+        if (needsSqlConfirm(risk, sec) && (!worst || risk === "destructive")) worst = { statement: s, risk };
       }
     }
     if (worst) setAsk({ kind: "sql-run", path, ids, ...worst });
@@ -1439,6 +1447,7 @@ export function NotebookView(props: {
           profile={profile}
           authEpoch={props.authEpoch}
           includeVolumes={props.includeVolumes}
+          visibility={ws.meta.visibility}
           hidden={side !== "catalog"}
           onInsert={insertFromCatalog}
           onOpenVolume={props.onOpenVolume}
@@ -1709,19 +1718,21 @@ export function NotebookView(props: {
           {canStart && (
             <button
               className="btn small"
-              onClick={() => (ws.meta.prod ? setAsk({ kind: "start", cluster }) : startCluster(cluster))}
+              onClick={() => (sec.confirmComputeStart ? setAsk({ kind: "start", cluster }) : startCluster(cluster))}
             >
               Start
             </button>
           )}
-          <button
-            className="btn genie-toggle"
-            aria-pressed={genieOpen}
-            onClick={() => setGenieOpen((o) => !o)}
-            title={`Toggle Genie Code CLI assistant (${GENIE_KEYS})`}
-          >
-            <GenieIcon className="genie-spark" /> Genie <span className="keys">{GENIE_KEYS}</span>
-          </button>
+          {!genieDisabled && (
+            <button
+              className="btn genie-toggle"
+              aria-pressed={genieOpen}
+              onClick={() => setGenieOpen((o) => !o)}
+              title={`Toggle Genie Code CLI assistant (${GENIE_KEYS})`}
+            >
+              <GenieIcon className="genie-spark" /> Genie <span className="keys">{GENIE_KEYS}</span>
+            </button>
+          )}
         </div>
 
         {activeTab && (
@@ -2049,12 +2060,14 @@ export function NotebookView(props: {
         )}
       </section>
 
-      {genieOpen && (
+      {genieOpen && !genieDisabled && (
         <GeniePanel
           surface="notebook"
           profile={profile}
           workspaceName={displayName(ws)}
-          isProd={ws.meta.prod}
+          isProd={sec.isStrictOrProd}
+          readOnly={sec.readOnly || sec.genieMode === "ask"}
+          defaultMode={sec.genieMode === "edit" ? "edit" : "ask"}
           docKey={activeTab?.path ?? ""}
           fileName={activeTab?.name ?? ""}
           contextBadges={genieBadges}
@@ -2111,10 +2124,10 @@ export function NotebookView(props: {
       )}
       {ask?.kind === "sql-run" && (
         <ConfirmDialog
-          title={ask.risk === "destructive" ? "Run this destructive statement?" : "Run this statement on production?"}
+          title={ask.risk === "destructive" ? "Run this destructive statement?" : "Run this data-changing statement?"}
           confirmLabel="Run"
           danger
-          requireText={ws.meta.prod && ask.risk === "destructive" ? ws.profile.name : undefined}
+          requireText={requiresTypedConfirmation(ask.risk, sec) ? ws.profile.name : undefined}
           onClose={() => setAsk(null)}
           onConfirm={() => {
             const { path, ids } = ask;

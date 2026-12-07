@@ -12,6 +12,7 @@ import {
 import { ConfirmDialog } from "../dialogs";
 import { errorText, openExternal, relativeTime } from "../lib";
 import { useCatalogStore } from "../sql/catalogStore";
+import { effectiveSecurity } from "../workspaces/model";
 import { VolIcon } from "./Icons";
 import {
   databricksVolumeUrl,
@@ -61,7 +62,9 @@ export function VolumesView(props: {
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
-  const isProd = ws.meta.prod;
+  const sec = effectiveSecurity(ws.meta);
+  const isProd = sec.confirmWrites || ws.meta.prod;
+  const isReadOnly = sec.readOnly;
   const catalogSnap = useCatalogStore(profile, props.authEpoch ?? 0);
 
   const [ready, setReady] = useState(false);
@@ -361,6 +364,10 @@ export function VolumesView(props: {
 
   const startUpload = useCallback(
     async (localPaths: string[], destDir = currentPathRef.current) => {
+      if (isReadOnly) {
+        flashNotice("This workspace is in read-only mode. Uploads are disabled.", true);
+        return;
+      }
       if (!destDir) {
         flashNotice("Open a volume first before uploading files.", true);
         return;
@@ -385,7 +392,7 @@ export function VolumesView(props: {
         flashNotice(errorText(e), true);
       }
     },
-    [profile, isProd, runUpload, flashNotice],
+    [profile, isProd, isReadOnly, runUpload, flashNotice],
   );
 
   const pickUploadFiles = async () => {
@@ -467,6 +474,10 @@ export function VolumesView(props: {
 
   const transferRemote = useCallback(
     async (items: VolumeItemRef[], destDir: string, move: boolean, overwrite: boolean) => {
+      if (isReadOnly) {
+        flashNotice("This workspace is in read-only mode. Modifying volume files is disabled.", true);
+        return;
+      }
       const id = crypto.randomUUID();
       const res = await VolumeService.TransferItems(profile, items, destDir, move, overwrite, id);
       if (move && res.succeeded?.length) setClipboard(null);
@@ -481,7 +492,7 @@ export function VolumesView(props: {
         if (parts.length) flashNotice(parts.join(", ") + ".");
       }
     },
-    [profile, loadDirectory, flashNotice],
+    [profile, isReadOnly, loadDirectory, flashNotice],
   );
 
   const pasteHere = useCallback(async () => {
@@ -495,6 +506,10 @@ export function VolumesView(props: {
 
   const deleteConfirmed = async (items: VolumeEntry[]) => {
     setModal(null);
+    if (isReadOnly) {
+      flashNotice("This workspace is in read-only mode. Deleting volume files is disabled.", true);
+      return;
+    }
     const id = crypto.randomUUID();
     try {
       const refs: VolumeItemRef[] = items.map((x) => ({ path: x.path, isDir: x.isDir }));
@@ -767,6 +782,7 @@ export function VolumesView(props: {
         defaultVolume={defaultVolume}
         bookmarks={bookmarks}
         visibleCatalogs={visibleCatalogs}
+        visibility={ws.meta.visibility}
         onNavigate={navigate}
         onToggleBookmark={toggleBookmark}
       />
@@ -1556,6 +1572,7 @@ export function VolumesView(props: {
           parentPath={currentPath}
           onClose={() => setModal(null)}
           onCreate={async (name) => {
+            if (isReadOnly) throw new Error("This workspace is in read-only mode.");
             await VolumeService.CreateFolder(profile, currentPath, name);
             await loadDirectory(currentPath);
           }}
@@ -1567,6 +1584,7 @@ export function VolumesView(props: {
           entry={modal.entry}
           onClose={() => setModal(null)}
           onRename={async (newName) => {
+            if (isReadOnly) throw new Error("This workspace is in read-only mode.");
             const id = crypto.randomUUID();
             const newPath = await VolumeService.RenameItem(profile, modal.entry.path, newName, modal.entry.isDir, id);
             await loadDirectory(currentPath);

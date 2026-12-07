@@ -44,6 +44,16 @@ type Workspace struct {
 	Active  bool                   `json:"active"`
 }
 
+// ConnectionInfo reports the independent connection status of one workspace.
+type ConnectionInfo struct {
+	Profile string `json:"profile"`
+	// Status is "connected", "expired", or "error".
+	Status    string `json:"status"`
+	User      string `json:"user,omitempty"`
+	Error     string `json:"error,omitempty"`
+	CheckedAt int64  `json:"checkedAt"`
+}
+
 // AppStatus is what the UI needs before it can do anything else.
 type AppStatus struct {
 	CLI        dbcli.Info `json:"cli"`
@@ -343,14 +353,218 @@ func (s *WorkspaceService) RemoveWorkspace(profile string) error {
 	return s.store.Forget(profile)
 }
 
-// UpdateMeta saves the nickname, color, production flag and default volume.
+// UpdateMeta saves a workspace's organization, classification, execution
+// defaults, security preferences, and visibility settings.
 func (s *WorkspaceService) UpdateMeta(profile string, meta settings.WorkspaceMeta) error {
 	if _, err := s.profile(profile); err != nil {
 		return err
 	}
-	meta.Nickname = strings.TrimSpace(meta.Nickname)
-	meta.DefaultVolume = strings.TrimSpace(meta.DefaultVolume)
+	meta = sanitizeWorkspaceMeta(meta)
 	return s.store.SetMeta(profile, meta)
+}
+
+func sanitizeWorkspaceMeta(meta settings.WorkspaceMeta) settings.WorkspaceMeta {
+	meta.Nickname = strings.TrimSpace(meta.Nickname)
+	meta.Description = strings.TrimSpace(meta.Description)
+	meta.Group = strings.TrimSpace(meta.Group)
+	meta.DefaultVolume = strings.TrimSpace(meta.DefaultVolume)
+	meta.Color = strings.TrimSpace(meta.Color)
+
+	// Clean tags (trim, deduplicate case-insensitively while preserving order).
+	if len(meta.Tags) > 0 {
+		seen := map[string]bool{}
+		clean := make([]string, 0, len(meta.Tags))
+		for _, t := range meta.Tags {
+			t = strings.TrimSpace(t)
+			k := strings.ToLower(t)
+			if t == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			clean = append(clean, t)
+		}
+		meta.Tags = clean
+	}
+
+	// Clean custom classification attributes.
+	if len(meta.Attributes) > 0 {
+		attrs := make(map[string]string, len(meta.Attributes))
+		for k, v := range meta.Attributes {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			if k == "" || v == "" {
+				continue
+			}
+			attrs[k] = v
+		}
+		if len(attrs) > 0 {
+			meta.Attributes = attrs
+		} else {
+			meta.Attributes = nil
+		}
+	}
+
+	// Clean execution defaults.
+	meta.Execution.DefaultWarehouseID = strings.TrimSpace(meta.Execution.DefaultWarehouseID)
+	meta.Execution.DefaultClusterID = strings.TrimSpace(meta.Execution.DefaultClusterID)
+	meta.Execution.DefaultCatalog = strings.TrimSpace(meta.Execution.DefaultCatalog)
+	meta.Execution.DefaultSchema = strings.TrimSpace(meta.Execution.DefaultSchema)
+	meta.Execution.WorkspaceRootPath = strings.TrimSpace(meta.Execution.WorkspaceRootPath)
+	if meta.Execution.RowLimit < 0 {
+		meta.Execution.RowLimit = 0
+	}
+
+	// Clean visibility prefs.
+	if len(meta.Visibility.HiddenViews) > 0 {
+		seen := map[string]bool{}
+		views := make([]string, 0, len(meta.Visibility.HiddenViews))
+		for _, v := range meta.Visibility.HiddenViews {
+			v = strings.TrimSpace(strings.ToLower(v))
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			views = append(views, v)
+		}
+		meta.Visibility.HiddenViews = views
+	}
+	if len(meta.Visibility.HiddenCatalogs) > 0 {
+		seen := map[string]bool{}
+		cats := make([]string, 0, len(meta.Visibility.HiddenCatalogs))
+		for _, c := range meta.Visibility.HiddenCatalogs {
+			c = strings.TrimSpace(c)
+			if c == "" || seen[c] {
+				continue
+			}
+			seen[c] = true
+			cats = append(cats, c)
+		}
+		meta.Visibility.HiddenCatalogs = cats
+	}
+
+	// Keep Prod consistent with Security.Level when Security is customized.
+	if meta.Security.Customized {
+		if meta.Security.Level == "strict" {
+			meta.Prod = true
+		} else if meta.Security.Level == "standard" {
+			meta.Prod = false
+		}
+	}
+	return meta
+}
+
+// PatchNavigation saves a workspace's independent navigation state (last view,
+// explorer expansion, and last used timestamp) without overwriting other metadata.
+func (s *WorkspaceService) PatchNavigation(profile string, nav settings.NavigationState) error {
+	if _, err := s.profile(profile); err != nil {
+		return err
+	}
+	return s.store.PatchNavigation(profile, nav)
+}
+
+// ExplorerPrefs returns the saved multi-workspace explorer grouping, sorting,
+// display, and layout preferences.
+func (s *WorkspaceService) ExplorerPrefs() (settings.ExplorerPrefs, error) {
+	return s.store.Explorer()
+}
+
+// SaveExplorerPrefs persists multi-workspace explorer grouping, sorting,
+// display, and layout preferences.
+func (s *WorkspaceService) SaveExplorerPrefs(prefs settings.ExplorerPrefs) error {
+	prefs.GroupBy = strings.TrimSpace(prefs.GroupBy)
+	prefs.SortBy = strings.TrimSpace(prefs.SortBy)
+	prefs.Density = strings.TrimSpace(prefs.Density)
+	prefs.SplitProfile = strings.TrimSpace(prefs.SplitProfile)
+	return s.store.SetExplorer(prefs)
+}
+
+// ReorderWorkspaces saves explicit manual ordering across workspace profiles.
+func (s *WorkspaceService) ReorderWorkspaces(order []string) error {
+	return s.store.UpdateAllMeta(func(all map[string]settings.WorkspaceMeta) {
+		for idx, profile := range order {
+			m := all[profile]
+			m.SortOrder = idx + 1
+			all[profile] = m
+		}
+	})
+}
+
+// AssignGroup assigns a group name (or empty string to ungroup) to one or more workspaces.
+func (s *WorkspaceService) AssignGroup(profiles []string, group string) error {
+	group = strings.TrimSpace(group)
+	return s.store.UpdateAllMeta(func(all map[string]settings.WorkspaceMeta) {
+		for _, profile := range profiles {
+			m := all[profile]
+			m.Group = group
+			all[profile] = m
+		}
+	})
+}
+
+// UpdateWorkspaceToken updates the personal access token stored for an existing profile.
+func (s *WorkspaceService) UpdateWorkspaceToken(profile, token string) error {
+	p, err := s.profile(profile)
+	if err != nil {
+		return err
+	}
+	if err := dbcfg.SaveTokenProfile(s.cfgPath, profile, p.Host, token); err != nil {
+		return err
+	}
+	s.pool.drop(profile)
+	return nil
+}
+
+// Connect independently verifies authentication and establishes an active API
+// connection for one workspace without affecting other workspaces.
+func (s *WorkspaceService) Connect(profile string) (ConnectionInfo, error) {
+	info := ConnectionInfo{
+		Profile:   profile,
+		CheckedAt: time.Now().UnixMilli(),
+	}
+	p, err := s.profile(profile)
+	if err != nil {
+		return info, err
+	}
+	if p.IsAccount {
+		return info, fmt.Errorf("%q is an account profile, not a workspace", profile)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), overviewTimeout)
+	defer cancel()
+
+	w, err := s.pool.get(profile)
+	if err != nil {
+		info.Status = classifyAuthStatus(err)
+		info.Error = cleanErr(err)
+		return info, nil
+	}
+	me, err := w.me.Me(ctx, iam.MeRequest{})
+	if err != nil {
+		s.pool.drop(profile)
+		info.Status = classifyAuthStatus(err)
+		info.Error = cleanErr(err)
+		return info, nil
+	}
+	info.Status = "connected"
+	info.User = me.UserName
+	return info, nil
+}
+
+// Disconnect drops the cached API client for one workspace without disturbing
+// other connected workspaces.
+func (s *WorkspaceService) Disconnect(profile string) {
+	s.pool.drop(profile)
+}
+
+func classifyAuthStatus(err error) string {
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "refresh token is invalid") ||
+		strings.Contains(lower, "databricks auth login") ||
+		strings.Contains(lower, "invalid_grant") ||
+		strings.Contains(lower, "401") ||
+		strings.Contains(lower, "unauthorized") {
+		return "expired"
+	}
+	return "error"
 }
 
 // SetActive switches the active workspace.

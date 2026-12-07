@@ -143,6 +143,21 @@ export interface Completion {
 }
 
 /**
+ * ConnectionInfo reports the independent connection status of one workspace.
+ */
+export interface ConnectionInfo {
+    "profile": string;
+
+    /**
+     * Status is "connected", "expired", or "error".
+     */
+    "status": string;
+    "user"?: string;
+    "error"?: string;
+    "checkedAt": number;
+}
+
+/**
  * DeleteResult reports which query files were deleted and why others were not.
  */
 export interface DeleteResult {

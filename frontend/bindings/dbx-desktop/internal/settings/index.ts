@@ -5,6 +5,11 @@ export type {
     CatalogFavorite,
     CatalogPrefs,
     DesktopPrefs,
+    ExecutionDefaults,
+    ExplorerPrefs,
+    NavigationState,
+    SecurityPrefs,
+    VisibilityPrefs,
     VolumePrefs,
     WorkspaceMeta
 } from "./models.js";

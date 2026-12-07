@@ -51,9 +51,18 @@ type Result struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
+// Options customizes statement execution defaults (catalog, schema, row limit).
+type Options struct {
+	Catalog  string
+	Schema   string
+	RowLimit int
+}
+
 type executeRequest struct {
 	Statement     string `json:"statement"`
 	WarehouseID   string `json:"warehouse_id"`
+	Catalog       string `json:"catalog,omitempty"`
+	Schema        string `json:"schema,omitempty"`
 	WaitTimeout   string `json:"wait_timeout"`
 	OnWaitTimeout string `json:"on_wait_timeout"`
 	Disposition   string `json:"disposition"`
@@ -96,8 +105,13 @@ var jsonHeaders = map[string]string{
 // the statement on the warehouse and returns a CANCELED result. Run never
 // returns a Go error: failures are reported in Result.Error.
 func Run(ctx context.Context, d Doer, warehouseID, statement string) Result {
+	return RunWithOptions(ctx, d, warehouseID, statement, Options{})
+}
+
+// RunWithOptions executes a statement with optional default catalog, schema, and row limit.
+func RunWithOptions(ctx context.Context, d Doer, warehouseID, statement string, opts Options) Result {
 	start := time.Now()
-	res := run(ctx, d, warehouseID, statement)
+	res := run(ctx, d, warehouseID, statement, opts)
 	res.DurationMs = time.Since(start).Milliseconds()
 	if res.Columns == nil {
 		res.Columns = []Column{}
@@ -108,16 +122,22 @@ func Run(ctx context.Context, d Doer, warehouseID, statement string) Result {
 	return res
 }
 
-func run(ctx context.Context, d Doer, warehouseID, statement string) Result {
+func run(ctx context.Context, d Doer, warehouseID, statement string, opts Options) Result {
+	limit := opts.RowLimit
+	if limit <= 0 || limit > RowLimit {
+		limit = RowLimit
+	}
 	var resp statementResponse
 	err := d.Do(ctx, http.MethodPost, statementsPath, jsonHeaders, nil, executeRequest{
 		Statement:     statement,
 		WarehouseID:   warehouseID,
+		Catalog:       strings.TrimSpace(opts.Catalog),
+		Schema:        strings.TrimSpace(opts.Schema),
 		WaitTimeout:   "0s",
 		OnWaitTimeout: "CONTINUE",
 		Disposition:   "INLINE",
 		Format:        "JSON_ARRAY",
-		RowLimit:      RowLimit,
+		RowLimit:      limit,
 	}, &resp)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -167,11 +187,11 @@ func run(ctx context.Context, d Doer, warehouseID, statement string) Result {
 	c := resp.Result
 	for c != nil {
 		res.Rows = append(res.Rows, c.DataArray...)
-		if len(res.Rows) >= RowLimit {
-			if len(res.Rows) > RowLimit || c.NextChunkIndex != nil {
+		if len(res.Rows) >= limit {
+			if len(res.Rows) > limit || c.NextChunkIndex != nil {
 				res.Truncated = true
 			}
-			res.Rows = res.Rows[:RowLimit]
+			res.Rows = res.Rows[:limit]
 			break
 		}
 		if c.NextChunkIndex == nil {
