@@ -16,6 +16,7 @@ import { GenieIcon, GeniePanel, type GenieContextBadge, type GenieRunContext } f
 import { notebookCellSourceFromBlock, type GenieMode } from "../genie/model";
 import { displayName, errorText, relativeTime, shortHost, stateLabel } from "../lib";
 import { classify, needsConfirm, type Risk } from "../sqlsplit";
+import { catalogSnippet, type CatalogItem } from "../sql/catalogs";
 import { CatalogTree } from "../sql/CatalogTree";
 import { HistoryPanel } from "../sql/HistoryPanel";
 import { PlaceBanner, ScratchPanel, TagBar } from "../sql/ScratchFiles";
@@ -1379,8 +1380,9 @@ export function NotebookView(props: {
     window.addEventListener("mouseup", onUp);
   };
 
-  const insertFromCatalog = (text: string) => {
+  const insertFromCatalog = (item: CatalogItem) => {
     if (!activeTab) {
+      const { text } = catalogSnippet(item, "text");
       navigator.clipboard?.writeText(text).then(
         () => setNotice(`Copied ${text}`),
         () => {},
@@ -1388,14 +1390,18 @@ export function NotebookView(props: {
       return;
     }
     if (activeTab.format === "script") {
-      scriptEditor.current?.insert(text);
+      const snip = catalogSnippet(item, "python");
+      scriptEditor.current?.insert(snip.text, snip.block);
       return;
     }
     const target = focusedCell ?? activeTab.cells[0];
     if (!target) return;
+    // Tables and volumes come as a starter query in the cell's own language.
+    const lang = languageOf(target.source);
+    const { text, block } = catalogSnippet(item, lang === "python" || lang === "sql" ? lang : "text");
     const ed = editors.current.get(target.id);
     if (ed) {
-      ed.insert(text);
+      ed.insert(text, block);
       return;
     }
     // Target cell is currently rendered Markdown; switch it into edit mode and append.

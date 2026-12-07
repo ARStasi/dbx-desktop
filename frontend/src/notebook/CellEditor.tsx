@@ -6,13 +6,13 @@ import { indentWithTab } from "@codemirror/commands";
 import { syntaxHighlighting } from "@codemirror/language";
 import { python } from "@codemirror/lang-python";
 import { sql, SQLDialect } from "@codemirror/lang-sql";
-import { highlight, theme } from "../sql/Editor";
+import { highlight, insertText, theme } from "../sql/Editor";
 import { languageOf, type CellLanguage } from "./command";
 
 export interface CellEditorHandle {
   focus(where?: "start" | "end"): void;
-  /** Inserts text at the current selection (or cursor) and focuses the editor. */
-  insert(text: string): void;
+  /** Inserts text at the current selection (or cursor) and focuses the editor. A block goes on lines of its own. */
+  insert(text: string, block?: boolean): void;
   /** Replaces the text without reporting it as an edit. */
   replace(text: string): void;
 }
@@ -136,11 +136,8 @@ export const CellEditor = forwardRef<
       }
       v.focus();
     },
-    insert(text) {
-      const v = view.current;
-      if (!v) return;
-      v.dispatch(v.state.replaceSelection(text));
-      v.focus();
+    insert(text, block) {
+      if (view.current) insertText(view.current, text, block);
     },
     replace(text) {
       const v = view.current;

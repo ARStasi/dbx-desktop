@@ -6,11 +6,11 @@ import { formatBytes } from "../volumes/paths";
 import {
   isFavorite,
   matches,
-  schemaItemCount,
   schemaLayout,
   shownCatalogs,
   toggleFavorite,
   volumeOpenTarget,
+  type CatalogItem,
   type Favorite,
 } from "./catalogs";
 import {
@@ -35,7 +35,6 @@ import {
   type NodeKind,
   type Section,
 } from "./catalogStore";
-import { qualified, quoteIdent } from "./csv";
 
 // ---------- Icons ----------
 
@@ -162,7 +161,6 @@ function Row(props: {
   /** The full dotted or volume path, shown on hover. */
   path: string;
   hint?: string;
-  count?: number;
   missing?: boolean;
   /** Present on nodes that have children. */
   open?: boolean;
@@ -196,11 +194,6 @@ function Row(props: {
           <span className="tree-name">{props.label}</span>
           {props.missing && <span className="tree-hint">not found</span>}
           {props.hint && <span className="tree-hint">{props.hint}</span>}
-          {props.count !== undefined && (
-            <span className="tree-count" aria-label={`${props.count} items`}>
-              {props.count}
-            </span>
-          )}
         </button>
         {actions > 0 && (
           <span className="tree-actions">
@@ -401,7 +394,7 @@ type TreeCtx = {
   retryVolumeDir: (dirPath: string) => void;
   flipFavorite: (catalog: string, schema?: string) => void;
   catalogExists: (catalog: string) => boolean | undefined;
-  insert: (text: string) => void;
+  insert: (item: CatalogItem) => void;
   openVolume?: (path: string) => void;
 };
 
@@ -455,8 +448,8 @@ function TableNode(props: { t: TreeCtx; section: Section; catalog: string; schem
       hint={table.type === "MATERIALIZED_VIEW" ? "mat. view" : isView ? "view" : undefined}
       open={t.isOpen(key)}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert(qualified(catalog, schema, table.name))}
-      insertText={full}
+      onInsert={() => t.insert({ kind: "table", catalog, schema, table: table.name })}
+      insertText={`a query on ${full}`}
     >
       <Status load={cl} depth={depth + 1} empty="No columns." onRetry={() => t.retryColumns(catalog, schema, table.name)} />
       {cl?.items.map((c) => (
@@ -469,7 +462,7 @@ function TableNode(props: { t: TreeCtx; section: Section; catalog: string; schem
           name={c.name}
           path={`${full}.${c.name}`}
           hint={c.type}
-          onInsert={() => t.insert(quoteIdent(c.name))}
+          onInsert={() => t.insert({ kind: "column", name: c.name })}
         />
       ))}
     </Row>
@@ -488,7 +481,7 @@ function VolumeEntryNode(props: { t: TreeCtx; section: Section; entry: VolumeEnt
         name={entry.name}
         path={entry.path}
         hint={formatBytes(entry.size)}
-        onInsert={() => t.insert(entry.path)}
+        onInsert={() => t.insert({ kind: "file", path: entry.path })}
         insertText={entry.path}
         onOpenVolume={t.openVolume ? () => t.openVolume!(volumeOpenTarget(entry.path, false)) : undefined}
       />
@@ -508,11 +501,10 @@ function VolumeEntryNode(props: { t: TreeCtx; section: Section; entry: VolumeEnt
       label={entry.name}
       name={entry.name}
       path={entry.path}
-      count={dl?.state === "ready" ? dl.items.length : undefined}
       open={t.isOpen(key) || forced}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert(entry.path)}
-      insertText={entry.path}
+      onInsert={() => t.insert({ kind: "folder", path: entry.path })}
+      insertText={`a listing of ${entry.path}`}
       onOpenVolume={t.openVolume ? () => t.openVolume!(entry.path) : undefined}
     >
       <Status load={dl} depth={depth + 1} empty="Empty folder." onRetry={() => t.retryVolumeDir(entry.path)} />
@@ -540,11 +532,10 @@ function VolumeNode(props: { t: TreeCtx; section: Section; volume: VolumeSummary
       name={volume.name}
       path={volume.rootPath}
       hint={volume.type === "EXTERNAL" ? "ext. vol" : "volume"}
-      count={dl?.state === "ready" ? dl.items.length : undefined}
       open={t.isOpen(key) || forced}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert(volume.rootPath)}
-      insertText={volume.rootPath}
+      onInsert={() => t.insert({ kind: "volume", path: volume.rootPath })}
+      insertText={`a listing of ${volume.rootPath}`}
       onOpenVolume={t.openVolume ? () => t.openVolume!(volume.rootPath) : undefined}
     >
       <Status load={dl} depth={depth + 1} empty="Empty volume." onRetry={() => t.retryVolumeDir(volume.rootPath)} />
@@ -587,14 +578,6 @@ function SchemaNode(props: {
     volumeCount: volumeList.length,
     tablesError: tl?.state === "error",
     volumesError: vl?.state === "error",
-  });
-
-  const count = schemaItemCount({
-    includeVolumes: t.includeVolumes,
-    tablesReady: tl?.state === "ready",
-    tableCount: tl?.items.length ?? 0,
-    volumesReady: vl?.state === "ready",
-    volumeCount: vl?.items.length ?? 0,
   });
 
   const tablesGroupKey = [section, "g-tables", catalog, schema].join(SEP);
@@ -642,7 +625,6 @@ function SchemaNode(props: {
           label="Tables"
           name={`Tables in ${catalog}.${schema}`}
           path={`Tables in ${catalog}.${schema}`}
-          count={tl?.state === "ready" ? tableList.length : undefined}
           open={t.isGroupOpen(tablesGroupKey) || forced}
           onToggle={() => t.toggleGroup(tablesGroupKey)}
         >
@@ -660,7 +642,6 @@ function SchemaNode(props: {
           label="Volumes"
           name={`Volumes in ${catalog}.${schema}`}
           path={`Volumes in ${catalog}.${schema}`}
-          count={vl?.state === "ready" ? volumeList.length : undefined}
           open={t.isGroupOpen(volumesGroupKey) || forced}
           onToggle={() => t.toggleGroup(volumesGroupKey)}
         >
@@ -693,11 +674,10 @@ function SchemaNode(props: {
       }
       name={`${catalog}.${schema}`}
       path={`${catalog}.${schema}`}
-      count={count}
       missing={props.withCatalog && sl?.state === "ready" && !sl.items.includes(schema)}
       open={t.isOpen(key) || forced}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert(qualified(catalog, schema))}
+      onInsert={() => t.insert({ kind: "schema", catalog, schema })}
       insertText={`${catalog}.${schema}`}
       favorite={{ on: isFavorite(t.favorites, catalog, schema), toggle: () => t.flipFavorite(catalog, schema) }}
     >
@@ -723,11 +703,10 @@ function CatalogNode(props: { t: TreeCtx; section: Section; catalog: string; dep
       label={catalog}
       name={catalog}
       path={catalog}
-      count={sl?.state === "ready" ? sl.items.length : undefined}
       missing={t.catalogExists(catalog) === false}
       open={t.isOpen(key) || forced}
       onToggle={() => t.toggle(key)}
-      onInsert={() => t.insert(qualified(catalog))}
+      onInsert={() => t.insert({ kind: "catalog", catalog })}
       insertText={catalog}
       favorite={{ on: isFavorite(t.favorites, catalog), toggle: () => t.flipFavorite(catalog) }}
     >
@@ -801,8 +780,8 @@ function CatalogHelp(props: { includeVolumes: boolean; onClose: () => void }) {
       </ul>
       <p className="muted">
         {props.includeVolumes
-          ? "Click a column or file, or the insert arrow on a row, to add it at the cursor."
-          : "Click a column, or the insert arrow on a row, to add its name."}
+          ? "Click a column or file, or the insert arrow on a row, to add it at the cursor. Tables, volumes and data files come with a starter query."
+          : "Click a column, or the insert arrow on a row, to add it at the cursor. Tables come with a starter query."}
       </p>
       <div className="cat-help-foot">
         <button className="link" onClick={() => openExternal(UC_DOCS)}>
@@ -828,7 +807,8 @@ export function CatalogTree(props: {
   authEpoch?: number;
   includeVolumes?: boolean;
   hidden?: boolean;
-  onInsert: (text: string) => void;
+  /** Called with what was picked; the host turns it into text for its editor with catalogSnippet. */
+  onInsert: (item: CatalogItem) => void;
   onOpenVolume?: (path: string) => void;
 }) {
   const { profile, authEpoch = 0, includeVolumes = true, hidden = false } = props;

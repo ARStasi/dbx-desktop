@@ -5,10 +5,11 @@ import { EditorView, keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 import { syntaxHighlighting } from "@codemirror/language";
 import { python } from "@codemirror/lang-python";
-import { highlight, theme } from "../sql/Editor";
+import { highlight, insertText, theme } from "../sql/Editor";
 
 export interface ScriptEditorHandle {
-  insert(text: string): void;
+  /** Inserts text at the cursor and focuses the editor. A block goes on lines of its own. */
+  insert(text: string, block?: boolean): void;
   selection(): string;
   replaceSelectionOrAll(text: string): void;
   runTarget(): string;
@@ -90,11 +91,8 @@ export const ScriptEditor = forwardRef<
   }, [props.docKey]);
 
   useImperativeHandle(ref, () => ({
-    insert(text) {
-      const v = view.current;
-      if (!v) return;
-      v.dispatch(v.state.replaceSelection(text));
-      v.focus();
+    insert(text, block) {
+      if (view.current) insertText(view.current, text, block);
     },
     selection() {
       const v = view.current;

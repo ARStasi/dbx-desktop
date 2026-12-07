@@ -8,6 +8,7 @@ import { GenieIcon, GeniePanel, type GenieContextBadge, type GenieRunContext } f
 import type { GenieMode } from "../genie/model";
 import { displayName, errorText, relativeTime, shortHost, stateLabel } from "../lib";
 import { classify, needsConfirm, type Risk } from "../sqlsplit";
+import { catalogSnippet } from "./catalogs";
 import { CatalogTree } from "./CatalogTree";
 import { toCSV } from "./csv";
 import { Editor, type EditorHandle } from "./Editor";
@@ -827,7 +828,10 @@ export function SqlView(props: {
           authEpoch={props.authEpoch}
           includeVolumes={props.includeVolumes}
           hidden={side !== "catalog"}
-          onInsert={(t) => editor.current?.insert(t)}
+          onInsert={(item) => {
+            const snip = catalogSnippet(item, "sql");
+            editor.current?.insert(snip.text, snip.block);
+          }}
           onOpenVolume={props.onOpenVolume}
         />
         {side === "workspace" && (

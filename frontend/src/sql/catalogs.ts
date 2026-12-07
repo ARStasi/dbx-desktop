@@ -1,5 +1,7 @@
 // Pure helpers for the catalog browser.
 
+import { qualified } from "./csv.ts";
+
 /** The catalogs to offer, given every catalog and the saved selection. An empty selection means all. */
 export function shownCatalogs(all: string[], visible: string[]): string[] {
   if (visible.length === 0) return all;
@@ -62,21 +64,6 @@ export function schemaLayout(opts: {
   return "empty";
 }
 
-/** Badge count for a schema row: its tables plus its volumes, once either has loaded. */
-export function schemaItemCount(opts: {
-  includeVolumes: boolean;
-  tablesReady: boolean;
-  tableCount: number;
-  volumesReady: boolean;
-  volumeCount: number;
-}): number | undefined {
-  if (!opts.includeVolumes) {
-    return opts.tablesReady ? opts.tableCount : undefined;
-  }
-  if (!opts.tablesReady && !opts.volumesReady) return undefined;
-  return (opts.tablesReady ? opts.tableCount : 0) + (opts.volumesReady ? opts.volumeCount : 0);
-}
-
 /**
  * Returns the directory path to open in the Volumes view for a volume entry.
  * Volumes and folders open themselves; files open their containing folder.
@@ -88,4 +75,113 @@ export function volumeOpenTarget(path: string, isDir: boolean): string {
   // /Volumes/<catalog>/<schema>/<volume> has 4 segments; never trim above the volume root.
   if (parts.length <= 4) return clean;
   return "/" + parts.slice(0, -1).join("/");
+}
+
+/** Something picked in the catalog tree to insert into an editor. */
+export type CatalogItem =
+  | { kind: "catalog"; catalog: string }
+  | { kind: "schema"; catalog: string; schema: string }
+  | { kind: "table"; catalog: string; schema: string; table: string }
+  | { kind: "column"; name: string }
+  | { kind: "volume" | "folder" | "file"; path: string };
+
+/** The language of the editor an item goes into. "text" gets the bare name, e.g. Markdown. */
+export type SnippetLanguage = "sql" | "python" | "text";
+
+/** Text to insert. A block is a whole statement and goes on lines of its own. */
+export type Snippet = { text: string; block: boolean };
+
+/** Rows a starter table query returns, so a first look stays quick on big tables. */
+export const PREVIEW_LIMIT = 100;
+
+type FileFormat = { sql: string; python: string };
+
+/** How to read a data file by extension; other files are inserted as their path. */
+function fileFormat(path: string): FileFormat | undefined {
+  const ext = /\.([A-Za-z0-9]+)$/.exec(path)?.[1].toLowerCase();
+  switch (ext) {
+    case "csv":
+      return {
+        sql: "format => 'csv', header => true",
+        python: 'spark.read.option("header", True).csv(PATH)',
+      };
+    case "tsv":
+      return {
+        sql: "format => 'csv', header => true, sep => '\\t'",
+        python: 'spark.read.option("header", True).option("sep", "\\t").csv(PATH)',
+      };
+    case "json":
+    case "jsonl":
+    case "ndjson":
+      return { sql: "format => 'json'", python: "spark.read.json(PATH)" };
+    case "parquet":
+      return { sql: "format => 'parquet'", python: "spark.read.parquet(PATH)" };
+    case "orc":
+      return { sql: "format => 'orc'", python: "spark.read.orc(PATH)" };
+    case "avro":
+      return { sql: "format => 'avro'", python: 'spark.read.format("avro").load(PATH)' };
+    case "txt":
+    case "log":
+      return { sql: "format => 'text'", python: "spark.read.text(PATH)" };
+    default:
+      return undefined;
+  }
+}
+
+/** A single-quoted SQL string literal. */
+function sqlString(s: string): string {
+  return "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+}
+
+/** A double-quoted Python string literal. */
+function pyString(s: string): string {
+  return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+}
+
+/**
+ * What to insert for a catalog item: tables, volumes, folders and readable
+ * files come as a starter query or command; catalogs, schemas, columns and
+ * other files as their name or path.
+ */
+export function catalogSnippet(item: CatalogItem, lang: SnippetLanguage): Snippet {
+  const word = (text: string): Snippet => ({ text, block: false });
+  const block = (text: string): Snippet => ({ text, block: true });
+  switch (item.kind) {
+    case "catalog":
+      return word(lang === "text" ? item.catalog : qualified(item.catalog));
+    case "schema":
+      return word(lang === "text" ? `${item.catalog}.${item.schema}` : qualified(item.catalog, item.schema));
+    case "column":
+      return word(lang === "text" ? item.name : qualified(item.name));
+    case "table": {
+      const name = qualified(item.catalog, item.schema, item.table);
+      if (lang === "sql") return block(`SELECT * FROM ${name} LIMIT ${PREVIEW_LIMIT};`);
+      if (lang === "python") return block(`df = spark.table(${pyString(name)})\ndisplay(df)`);
+      return word([item.catalog, item.schema, item.table].join("."));
+    }
+    case "volume":
+    case "folder":
+      if (lang === "sql") return block(`LIST ${sqlString(item.path)};`);
+      if (lang === "python") return block(`display(dbutils.fs.ls(${pyString(item.path)}))`);
+      return word(item.path);
+    case "file": {
+      const f = fileFormat(item.path);
+      if (!f || lang === "text") return word(item.path);
+      if (lang === "sql") return block(`SELECT * FROM read_files(${sqlString(item.path)}, ${f.sql}) LIMIT ${PREVIEW_LIMIT};`);
+      return block(`df = ${f.python.replace("PATH", () => pyString(item.path))}\ndisplay(df)`);
+    }
+  }
+}
+
+/**
+ * Pads a block snippet with line breaks so it sits on lines of its own when
+ * inserted between `before` and `after`, the text around the cursor.
+ */
+export function placeBlock(text: string, before: string, after: string): string {
+  const lineBefore = before.slice(before.lastIndexOf("\n") + 1);
+  const nl = after.indexOf("\n");
+  const lineAfter = nl === -1 ? after : after.slice(0, nl);
+  const lead = lineBefore.trim() === "" ? "" : "\n";
+  const trail = lineAfter.trim() === "" ? "" : "\n";
+  return lead + text + trail;
 }

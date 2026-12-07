@@ -7,10 +7,34 @@ import { sql, SQLDialect } from "@codemirror/lang-sql";
 import { tags as t } from "@lezer/highlight";
 import { statementAt } from "../sqlsplit";
 import { formatSql, mapOffset } from "./format";
+import { placeBlock } from "./catalogs";
+
+/**
+ * Inserts text at the selection and focuses the editor. A block, such as a
+ * whole statement, is moved onto lines of its own when the cursor sits
+ * between other text, with the cursor left at its end.
+ */
+export function insertText(v: EditorView, text: string, block = false): void {
+  if (!block) {
+    v.dispatch(v.state.replaceSelection(text), { scrollIntoView: true });
+  } else {
+    const sel = v.state.selection.main;
+    const doc = v.state.doc;
+    const before = doc.sliceString(doc.lineAt(sel.from).from, sel.from);
+    const after = doc.sliceString(sel.to, doc.lineAt(sel.to).to);
+    const padded = placeBlock(text, before, after);
+    v.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: padded },
+      selection: { anchor: sel.from + padded.indexOf(text) + text.length },
+      scrollIntoView: true,
+    });
+  }
+  v.focus();
+}
 
 export interface EditorHandle {
-  /** Inserts text at the cursor, replacing any selection. */
-  insert(text: string): void;
+  /** Inserts text at the cursor, replacing any selection. A block goes on lines of its own. */
+  insert(text: string, block?: boolean): void;
   /** The currently selected text, or empty string when nothing is selected. */
   selection(): string;
   /** Replaces the current selection, or the entire document when nothing is selected. */
@@ -154,11 +178,8 @@ export const Editor = forwardRef<
   }, [props.docKey]);
 
   useImperativeHandle(ref, () => ({
-    insert(text) {
-      const v = view.current;
-      if (!v) return;
-      v.dispatch(v.state.replaceSelection(text));
-      v.focus();
+    insert(text, block) {
+      if (view.current) insertText(view.current, text, block);
     },
     selection() {
       const v = view.current;
