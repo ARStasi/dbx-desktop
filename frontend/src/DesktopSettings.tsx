@@ -66,6 +66,60 @@ export function DesktopSettings() {
           </div>
           {notice && <p className="muted" role="status">{notice}</p>}
         </fieldset>
+        <fieldset disabled={busy}>
+          <legend>Local scratchpads</legend>
+          <p className="muted">
+            Local SQL queries, Python scripts, and notebooks are saved automatically under one folder per workspace.
+          </p>
+          <div className="field">
+            <span className="label">Scratchpads folder</span>
+            <div className="mono settings-path">
+              {state.queriesDir || state.defaultQueriesDir || "Default Documents/dbx-desktop"}
+            </div>
+            {!state.queriesDir && <span className="hint">Using the default location.</span>}
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                change(async () => {
+                  const picked = await DesktopService.PickQueriesDir();
+                  if (picked) setNotice(`New scratchpads will be saved under ${picked}.`);
+                })
+              }
+            >
+              Choose folder…
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={!(state.queriesDir || state.defaultQueriesDir)}
+              onClick={() =>
+                change(async () => {
+                  const p = state.queriesDir || state.defaultQueriesDir;
+                  if (p) await DesktopService.RevealPath(p);
+                })
+              }
+            >
+              Reveal folder
+            </button>
+            {state.queriesDir && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  change(async () => {
+                    await DesktopService.SetQueriesDir("");
+                    setNotice("Restored the default scratchpads folder.");
+                  })
+                }
+              >
+                Reset to default
+              </button>
+            )}
+          </div>
+        </fieldset>
       </>}
     </div>
   );

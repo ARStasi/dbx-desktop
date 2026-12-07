@@ -4,6 +4,7 @@
 import * as AccessService from "./accessservice.js";
 import * as CloudStatusService from "./cloudstatusservice.js";
 import * as DesktopService from "./desktopservice.js";
+import * as GenieService from "./genieservice.js";
 import * as InsightsService from "./insightsservice.js";
 import * as NotebookService from "./notebookservice.js";
 import * as SQLService from "./sqlservice.js";
@@ -13,6 +14,7 @@ export {
     AccessService,
     CloudStatusService,
     DesktopService,
+    GenieService,
     InsightsService,
     NotebookService,
     SQLService,
@@ -30,6 +32,9 @@ export type {
     DeleteResult,
     DesktopState,
     FailedRun,
+    FileSyncStatus,
+    GenieRunRequest,
+    GenieRunResponse,
     InsightParams,
     InsightResult,
     LocalUploadPlan,

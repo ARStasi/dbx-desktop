@@ -4,26 +4,45 @@ package queries
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const (
 	maxFileBytes = 5 << 20
 	// HistoryKeep is how many history entries are kept per workspace.
-	HistoryKeep = 200
+	HistoryKeep = 500
+	// NotebookHeader starts every notebook in Databricks source format.
+	NotebookHeader = "# Databricks notebook source"
 )
 
-// File is a query file on disk.
+var (
+	historyMu   sync.Mutex
+	untitledRe  = regexp.MustCompile(`^Untitled-\d+$`)
+	separatorRe = regexp.MustCompile(`^# COMMAND -{10,}\s*$`)
+	magicRe     = regexp.MustCompile(`^# MAGIC(?: (.*))?$`)
+	titleRe     = regexp.MustCompile(`^# DBTITLE \d+,(.*)$`)
+)
+
+// File is a query, script, or notebook file on disk.
 type File struct {
-	Path     string `json:"path"`
-	Name     string `json:"name"`
-	Modified int64  `json:"modified"`
+	Path     string   `json:"path"`
+	Name     string   `json:"name"`
+	Modified int64    `json:"modified"`
+	Tags     []string `json:"tags,omitempty"`
+	// Kind is "sql", "script", or "notebook".
+	Kind string `json:"kind,omitempty"`
+	// Snippet holds the matching line when returned from a content search.
+	Snippet string `json:"snippet,omitempty"`
 }
 
 // DefaultRoot is where query files go unless the user picks another folder.
@@ -233,25 +252,155 @@ func RenameExt(path, ext, newName string) (File, error) {
 	return fileInfo(dst)
 }
 
-// HistoryEntry records one statement that was run.
+// HistoryEntry records one statement or cell run.
 type HistoryEntry struct {
-	Time        int64  `json:"time"`
-	Statement   string `json:"statement"`
-	WarehouseID string `json:"warehouseId"`
-	Status      string `json:"status"`
-	RowCount    int    `json:"rowCount"`
-	DurationMs  int64  `json:"durationMs"`
-	Error       string `json:"error,omitempty"`
+	Time          int64  `json:"time"`
+	Statement     string `json:"statement"`
+	WarehouseID   string `json:"warehouseId"`
+	Status        string `json:"status"`
+	RowCount      int    `json:"rowCount"`
+	DurationMs    int64  `json:"durationMs"`
+	Error         string `json:"error,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	ComputeName   string `json:"computeName,omitempty"`
+	FilePath      string `json:"filePath,omitempty"`
+	FileName      string `json:"fileName,omitempty"`
+	OutputPreview string `json:"outputPreview,omitempty"`
 }
 
-// HistoryPath returns the history file for a profile under dir.
+// HistoryPath returns the SQL history file for a profile under dir.
 func HistoryPath(dir, profile string) string {
 	return filepath.Join(dir, safeName(profile)+".jsonl")
+}
+
+// NotebookHistoryPath returns the Python/notebook history file for a profile under dir.
+func NotebookHistoryPath(dir, profile string) string {
+	return filepath.Join(dir, safeName(profile)+"-notebooks.jsonl")
+}
+
+// ContentHash returns a SHA-256 hex digest of content for external-edit detection.
+func ContentHash(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// IsNotebookContent reports whether Python source is in Databricks notebook format.
+func IsNotebookContent(content string) bool {
+	content = strings.TrimPrefix(content, "\ufeff")
+	first, _, _ := strings.Cut(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	return strings.TrimSpace(first) == NotebookHeader
+}
+
+// DetectPythonKind returns "notebook" if the .py file at path starts with the
+// Databricks notebook header, otherwise "script".
+func DetectPythonKind(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "notebook"
+	}
+	defer f.Close()
+	buf := make([]byte, 128)
+	n, _ := f.Read(buf)
+	if IsNotebookContent(string(buf[:n])) {
+		return "notebook"
+	}
+	return "script"
+}
+
+// StripNotebookFormat converts Databricks notebook source into a plain Python
+// script, dropping notebook headers/separators and keeping magic cells as comments.
+func StripNotebookFormat(content string) string {
+	if !IsNotebookContent(content) {
+		return content
+	}
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	var out []string
+	var cell []string
+	flush := func() {
+		// Trim leading/trailing blank lines per cell.
+		a, b := 0, len(cell)
+		for a < b && strings.TrimSpace(cell[a]) == "" {
+			a++
+		}
+		for b > a && strings.TrimSpace(cell[b-1]) == "" {
+			b--
+		}
+		cell = cell[a:b]
+		if len(cell) == 0 {
+			return
+		}
+		if len(out) > 0 {
+			out = append(out, "")
+		}
+		if m := titleRe.FindStringSubmatch(cell[0]); m != nil {
+			title := strings.TrimSpace(m[1])
+			if title != "" {
+				out = append(out, "# "+title)
+			}
+			cell = cell[1:]
+		}
+		allMagic := len(cell) > 0
+		for _, l := range cell {
+			if !magicRe.MatchString(l) {
+				allMagic = false
+				break
+			}
+		}
+		if allMagic {
+			for _, l := range cell {
+				m := magicRe.FindStringSubmatch(l)
+				if m != nil && strings.TrimSpace(m[1]) != "" {
+					out = append(out, "# "+m[1])
+				} else {
+					out = append(out, "#")
+				}
+			}
+		} else {
+			out = append(out, cell...)
+		}
+	}
+	for _, line := range lines[1:] {
+		if separatorRe.MatchString(line) {
+			flush()
+			cell = nil
+		} else {
+			cell = append(cell, line)
+		}
+	}
+	flush()
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+// IsEmptyUntitled reports whether path is an Untitled-N file directly inside dir
+// whose contents are empty (or only the blank notebook header).
+func IsEmptyUntitled(dir, path, ext string) bool {
+	if checkPath(path, ext) != nil {
+		return false
+	}
+	if filepath.Clean(filepath.Dir(path)) != filepath.Clean(dir) {
+		return false
+	}
+	base := filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	if !untitledRe.MatchString(stem) {
+		return false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(string(b))
+	return trimmed == "" || (ext == Notebook && trimmed == NotebookHeader)
 }
 
 // ReadHistory returns entries newest first. A missing file is an empty list
 // and unreadable lines are skipped.
 func ReadHistory(path string) ([]HistoryEntry, error) {
+	historyMu.Lock()
+	defer historyMu.Unlock()
 	entries, err := readHistoryOldestFirst(path)
 	if err != nil {
 		return nil, err
@@ -285,6 +434,8 @@ func readHistoryOldestFirst(path string) ([]HistoryEntry, error) {
 
 // AppendHistory adds an entry and trims the file to the newest HistoryKeep.
 func AppendHistory(path string, e HistoryEntry) error {
+	historyMu.Lock()
+	defer historyMu.Unlock()
 	entries, err := readHistoryOldestFirst(path)
 	if err != nil {
 		return err

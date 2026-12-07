@@ -26,6 +26,13 @@ import * as sqlexec$0 from "./internal/sqlexec/models.js";
 import * as $models from "./models.js";
 
 /**
+ * AllQueryTags returns every unique tag used across the workspace's SQL scratchpads.
+ */
+export function AllQueryTags(profile: string): $CancellablePromise<string[] | null> {
+    return $Call.ByID(1748440773, profile);
+}
+
+/**
  * CancelQuery cancels a running statement started with the same runID.
  */
 export function CancelQuery(runID: string): $CancellablePromise<void> {
@@ -38,6 +45,30 @@ export function CancelQuery(runID: string): $CancellablePromise<void> {
  */
 export function CatalogPrefs(profile: string): $CancellablePromise<settings$0.CatalogPrefs> {
     return $Call.ByID(3738200078, profile);
+}
+
+/**
+ * CheckFileChanged checks whether a local .sql file changed on disk since the
+ * app last read or wrote knownHash.
+ */
+export function CheckFileChanged(path: string, knownHash: string): $CancellablePromise<$models.FileSyncStatus> {
+    return $Call.ByID(1018338531, path, knownHash);
+}
+
+/**
+ * ConvertToLocalFile prompts for a destination path and saves the scratchpad as
+ * a permanent local .sql project file. When keepCopy is false and the source
+ * lives in the scratch folder, the scratch copy is removed.
+ */
+export function ConvertToLocalFile(profile: string, localPath: string, keepCopy: boolean): $CancellablePromise<$models.QueryTab> {
+    return $Call.ByID(3106910390, profile, localPath, keepCopy);
+}
+
+/**
+ * CreateWorkspaceFolder creates a new subfolder inside folder in Databricks.
+ */
+export function CreateWorkspaceFolder(profile: string, folder: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1445558138, profile, folder, name);
 }
 
 /**
@@ -64,7 +95,8 @@ export function ListCatalogs(profile: string): $CancellablePromise<string[] | nu
 }
 
 /**
- * ListQueryFiles lists the .sql files in the workspace's folder, newest first.
+ * ListQueryFiles lists the .sql files in the workspace's folder, newest first,
+ * with stored tags attached.
  */
 export function ListQueryFiles(profile: string): $CancellablePromise<queries$0.File[] | null> {
     return $Call.ByID(2046718146, profile);
@@ -123,11 +155,26 @@ export function OpenQueryFile(path: string): $CancellablePromise<$models.QueryTa
 }
 
 /**
+ * OpenQueryFileWithMeta reads a .sql file and attaches workspace link and tags.
+ */
+export function OpenQueryFileWithMeta(profile: string, path: string): $CancellablePromise<$models.QueryTab> {
+    return $Call.ByID(1359261156, profile, path);
+}
+
+/**
  * PickQueryFile shows the native open dialog for a .sql file. It returns an
  * empty path when the user cancels.
  */
 export function PickQueryFile(): $CancellablePromise<string> {
     return $Call.ByID(139978774);
+}
+
+/**
+ * PruneEmptyUntitled removes an untouched empty Untitled-N.sql file in the
+ * workspace's scratch folder so closing empty drafts leaves no clutter behind.
+ */
+export function PruneEmptyUntitled(profile: string, path: string): $CancellablePromise<boolean> {
+    return $Call.ByID(3600978085, profile, path);
 }
 
 /**
@@ -148,10 +195,10 @@ export function ReloadFromWorkspace(profile: string, localPath: string): $Cancel
 }
 
 /**
- * RenameQueryFile renames a query file within its folder.
+ * RenameQueryFile renames a query file within its folder and moves its tags.
  */
-export function RenameQueryFile(path: string, newName: string): $CancellablePromise<queries$0.File> {
-    return $Call.ByID(526000547, path, newName);
+export function RenameQueryFile(profile: string, path: string, newName: string): $CancellablePromise<queries$0.File> {
+    return $Call.ByID(526000547, profile, path, newName);
 }
 
 /**
@@ -160,6 +207,14 @@ export function RenameQueryFile(path: string, newName: string): $CancellableProm
  */
 export function RunQuery(profile: string, warehouseID: string, statement: string, runID: string): $CancellablePromise<sqlexec$0.Result> {
     return $Call.ByID(2947723058, profile, warehouseID, statement, runID);
+}
+
+/**
+ * RunQueryInFile runs one statement on a warehouse and records the source file
+ * and warehouse name in execution history.
+ */
+export function RunQueryInFile(profile: string, warehouseID: string, warehouseName: string, filePath: string, fileName: string, statement: string, runID: string): $CancellablePromise<sqlexec$0.Result> {
+    return $Call.ByID(1051832987, profile, warehouseID, warehouseName, filePath, fileName, statement, runID);
 }
 
 /**
@@ -185,13 +240,34 @@ export function SaveTextFile(suggestedName: string, content: string): $Cancellab
 }
 
 /**
- * SaveToWorkspace uploads a local query file to a workspace path, replacing
- * any file there, and returns the tab for its new local copy. When the file
- * came from the scratchpad folder it is removed, since the workspace now
- * holds it. Callers confirm replacing an existing file first.
+ * SaveToLocalPath copies or moves a local SQL scratchpad to destPath.
  */
-export function SaveToWorkspace(profile: string, localPath: string, folder: string, name: string): $CancellablePromise<$models.QueryTab> {
-    return $Call.ByID(4201799614, profile, localPath, folder, name);
+export function SaveToLocalPath(profile: string, localPath: string, destPath: string, keepCopy: boolean): $CancellablePromise<$models.QueryTab> {
+    return $Call.ByID(2321131399, profile, localPath, destPath, keepCopy);
+}
+
+/**
+ * SaveToWorkspace uploads a local query file to a workspace path, replacing
+ * any file there, and returns the tab for its new local copy. When keepLocal is
+ * false and the file came from the scratchpad folder it is removed, since the
+ * workspace now holds it. Callers confirm replacing an existing file first.
+ */
+export function SaveToWorkspace(profile: string, localPath: string, folder: string, name: string, keepLocal: boolean): $CancellablePromise<$models.QueryTab> {
+    return $Call.ByID(4201799614, profile, localPath, folder, name, keepLocal);
+}
+
+/**
+ * SearchQueryFiles searches scratch SQL files by filename, tags, and content.
+ */
+export function SearchQueryFiles(profile: string, query: string, tags: string[] | null): $CancellablePromise<queries$0.File[] | null> {
+    return $Call.ByID(3945078642, profile, query, tags);
+}
+
+/**
+ * SetQueryTags updates the tags attached to a SQL scratchpad file.
+ */
+export function SetQueryTags(profile: string, path: string, tags: string[] | null): $CancellablePromise<string[] | null> {
+    return $Call.ByID(2409733448, profile, path, tags);
 }
 
 /**

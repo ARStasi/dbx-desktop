@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { NotebookService, SQLService, type WorkspaceItem, type WorkspacePlaces } from "../../bindings/dbx-desktop";
 import { Modal } from "../dialogs";
 import { errorText, relativeTime } from "../lib";
-import { crumbs, notebookName, sqlName } from "./wspath";
+import { crumbs, notebookName, pyFileName, sqlName } from "./wspath";
 
 /**
  * What the workspace browser lists and saves: .sql files for the SQL
- * scratchpad, or Python notebooks for the notebook view.
+ * scratchpad, or Python notebooks / .py files for the notebook view.
  */
 export interface WorkspaceKind {
   /** "file" or "notebook", for messages. */
@@ -15,6 +15,7 @@ export interface WorkspaceKind {
   list(profile: string, folder: string): Promise<WorkspaceItem[] | null>;
   /** What is at a path: "" for nothing, "file" for an item of this kind. */
   itemKind(profile: string, path: string): Promise<string>;
+  createFolder?(profile: string, folder: string, name: string): Promise<string>;
   /** The name a typed name is saved as, or "" when it is unusable. */
   targetName(name: string): string;
   /** How the saved item is described under the name field. */
@@ -29,6 +30,7 @@ export const SQL_FILES: WorkspaceKind = {
   places: (p) => SQLService.WorkspacePlaces(p),
   list: (p, f) => SQLService.ListWorkspace(p, f),
   itemKind: (p, path) => SQLService.WorkspaceItemKind(p, path),
+  createFolder: (p, f, n) => SQLService.CreateWorkspaceFolder(p, f, n),
   targetName: sqlName,
   savedAs: (t) => (
     <>
@@ -47,20 +49,42 @@ export const NOTEBOOKS: WorkspaceKind = {
   places: (p) => NotebookService.NotebookPlaces(p),
   list: (p, f) => NotebookService.ListNotebookFolder(p, f),
   itemKind: (p, path) => NotebookService.NotebookItemKind(p, path),
+  createFolder: (p, f, n) => NotebookService.CreateNotebookWorkspaceFolder(p, f, n),
   targetName: notebookName,
   savedAs: (t) => (
     <>
       Saved as a Python notebook, <span className="mono">{t || "name"}</span>.
     </>
   ),
-  emptyFolder: "No folders or Python notebooks here.",
-  nameEnd: (v) => v.length,
+  emptyFolder: "No folders, Python notebooks, or .py files here.",
+  nameEnd: (v) => {
+    const dot = v.toLowerCase().lastIndexOf(".py");
+    return dot > 0 ? dot : v.length;
+  },
 };
 
-export type IconKind = "folder" | "repo" | "file" | "home" | "up" | "reload" | "cloud" | "computer" | "trash";
+export type IconKind =
+  | "folder"
+  | "repo"
+  | "file"
+  | "home"
+  | "up"
+  | "reload"
+  | "cloud"
+  | "computer"
+  | "trash"
+  | "rename"
+  | "tag"
+  | "newfolder";
 
 const paths: Record<IconKind, ReactNode> = {
   folder: <path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z" />,
+  newfolder: (
+    <>
+      <path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z" />
+      <path d="M8 7v4M6 9h4" />
+    </>
+  ),
   repo: (
     <>
       <circle cx="5" cy="4" r="1.5" />
@@ -96,6 +120,17 @@ const paths: Record<IconKind, ReactNode> = {
       <path d="M3.8 4.5 4.5 13.5h7l.7-9M6.7 7v4M9.3 7v4" />
     </>
   ),
+  rename: (
+    <>
+      <path d="M11.2 2.8a1.5 1.5 0 0 1 2.1 2.1l-7.2 7.2-3 .8.8-3z" />
+    </>
+  ),
+  tag: (
+    <>
+      <path d="M2.5 8.2V3.5a1 1 0 0 1 1-1h4.7l5.3 5.3a1 1 0 0 1 0 1.4l-4.3 4.3a1 1 0 0 1-1.4 0z" />
+      <circle cx="5.5" cy="5.5" r="0.8" fill="currentColor" />
+    </>
+  ),
 };
 
 export function WsIcon(props: { kind: IconKind; className?: string }) {
@@ -119,9 +154,36 @@ export function WsIcon(props: { kind: IconKind; className?: string }) {
 
 type Load = { state: "loading" | "ready" | "error"; items: WorkspaceItem[]; error: string };
 
-/** Breadcrumbs, Home and Up for a workspace folder. */
-function FolderNav(props: { folder: string; home: string; onFolder: (path: string) => void; onReload: () => void }) {
+/** Breadcrumbs, Home, Up, Reload, and optional New Folder for a workspace folder. */
+function FolderNav(props: {
+  folder: string;
+  home: string;
+  onFolder: (path: string) => void;
+  onReload: () => void;
+  onCreateFolder?: (name: string) => Promise<void>;
+}) {
   const parts = crumbs(props.folder);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const submitFolder = async () => {
+    const trimmed = newName.trim();
+    if (!trimmed || !props.onCreateFolder) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await props.onCreateFolder(trimmed);
+      setNewName("");
+      setCreating(false);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="ws-nav">
       <div className="cat-row">
@@ -146,10 +208,51 @@ function FolderNav(props: { folder: string; home: string; onFolder: (path: strin
           <WsIcon kind="up" />
         </button>
         <span className="toolbar-gap" />
+        {props.onCreateFolder && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="New folder"
+            aria-label="New folder"
+            onClick={() => {
+              setCreating((c) => !c);
+              setErr("");
+            }}
+          >
+            <WsIcon kind="newfolder" />
+          </button>
+        )}
         <button type="button" className="icon-btn" title="Reload" aria-label="Reload" onClick={props.onReload}>
           <WsIcon kind="reload" />
         </button>
       </div>
+      {creating && (
+        <div className="ws-new-folder">
+          <input
+            className="input small"
+            autoFocus
+            placeholder="New folder name…"
+            aria-label="New folder name"
+            value={newName}
+            disabled={busy}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submitFolder();
+              } else if (e.key === "Escape") {
+                setCreating(false);
+                setNewName("");
+                setErr("");
+              }
+            }}
+          />
+          <button type="button" className="btn small" disabled={busy || !newName.trim()} onClick={submitFolder}>
+            {busy ? "Creating…" : "Create"}
+          </button>
+        </div>
+      )}
+      {err && <div className="inline-error">{err}</div>}
       <nav className="ws-crumbs" aria-label="Workspace folder">
         {parts.map((c, i) => (
           <span key={c.path}>
@@ -212,6 +315,11 @@ function FolderList(props: {
             >
               <WsIcon kind={it.kind as IconKind} className={`kind-ws-${it.kind}`} />
               <span className="tree-name">{it.name}</span>
+              {it.format && (
+                <span className={`kind-pill kind-${it.format === "script" ? "script" : "notebook"}`}>
+                  {it.format === "script" ? "PY" : "NB"}
+                </span>
+              )}
               {it.kind === "file" && <span className="tree-hint">{relativeTime(it.modified)}</span>}
             </button>
           </div>
@@ -338,22 +446,27 @@ export function WorkspacePanel(props: {
 }
 
 /**
- * Chooses a workspace folder and name, then calls onSave to upload there.
+ * Chooses a workspace folder, name, and options, then calls onSave to upload there.
  * onSave throws to show an error and keep the dialog open.
  */
 export function SaveToWorkspaceDialog(props: {
   kind?: WorkspaceKind;
   profile: string;
   defaultName: string;
+  /** When set, lets the user pick between Databricks Notebook and raw .py file. */
+  defaultFormat?: "notebook" | "script";
   /** Extra sentence under the name field, such as what happens to the scratch copy. */
   note?: string;
   onClose: () => void;
-  onSave: (folder: string, name: string) => Promise<void>;
+  onSave: (folder: string, name: string, opts: { keepLocal: boolean; format: "notebook" | "script" }) => Promise<void>;
 }) {
   const kind = props.kind ?? SQL_FILES;
+  const allowFormat = props.defaultFormat !== undefined;
   const { places, error: placesError } = usePlaces(kind, props.profile, 0);
   const [folder, setFolder] = useState("");
   const [name, setName] = useState(props.defaultName);
+  const [format, setFormat] = useState<"notebook" | "script">(props.defaultFormat ?? "notebook");
+  const [keepLocal, setKeepLocal] = useState(false);
   const [listKey, setListKey] = useState(0);
   const [replace, setReplace] = useState("");
   const [busy, setBusy] = useState(false);
@@ -363,13 +476,23 @@ export function SaveToWorkspaceDialog(props: {
     if (places && !folder) setFolder(places.lastFolder || places.home);
   }, [places, folder]);
 
-  const target = kind.targetName(name);
+  const target = allowFormat ? (format === "script" ? pyFileName(name) : notebookName(name)) : kind.targetName(name);
+  const expectedExistingKind = allowFormat && format === "script" ? "pyfile" : "file";
+
   // Any change to the target cancels a pending "replace" confirmation.
   const changeFolder = useCallback((f: string) => {
     setFolder(f);
     setReplace("");
     setError("");
   }, []);
+
+  const createFolder = kind.createFolder
+    ? async (folderName: string) => {
+        const created = await kind.createFolder!(props.profile, folder, folderName);
+        setListKey((n) => n + 1);
+        changeFolder(created);
+      }
+    : undefined;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -380,7 +503,7 @@ export function SaveToWorkspaceDialog(props: {
     try {
       if (replace !== path) {
         const there = await kind.itemKind(props.profile, path);
-        if (there === "file") {
+        if (there === expectedExistingKind) {
           setReplace(path);
           setBusy(false);
           return;
@@ -391,7 +514,7 @@ export function SaveToWorkspaceDialog(props: {
           return;
         }
       }
-      await props.onSave(folder, target);
+      await props.onSave(folder, target, { keepLocal, format });
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
@@ -399,7 +522,7 @@ export function SaveToWorkspaceDialog(props: {
   };
 
   return (
-    <Modal title="Save to workspace" onClose={props.onClose} locked={busy}>
+    <Modal title="Publish to workspace" onClose={props.onClose} locked={busy}>
       <form onSubmit={submit}>
         <div className="dialog-body ws-save">
           <div className="field">
@@ -415,6 +538,7 @@ export function SaveToWorkspaceDialog(props: {
                   home={places.home}
                   onFolder={changeFolder}
                   onReload={() => setListKey((n) => n + 1)}
+                  onCreateFolder={createFolder}
                 />
                 <div className="ws-picker-list">
                   <FolderList
@@ -425,6 +549,9 @@ export function SaveToWorkspaceDialog(props: {
                     onFolder={changeFolder}
                     onFile={(it) => {
                       setName(it.name);
+                      if (allowFormat && (it.format === "script" || it.format === "notebook")) {
+                        setFormat(it.format);
+                      }
                       setReplace("");
                     }}
                     fileTitle="Use the name of"
@@ -434,6 +561,39 @@ export function SaveToWorkspaceDialog(props: {
               </div>
             )}
           </div>
+          {allowFormat && (
+            <div className="field">
+              <span className="label">Workspace asset type</span>
+              <div className="choice">
+                <label>
+                  <input
+                    type="radio"
+                    name="ws-format"
+                    checked={format === "notebook"}
+                    onChange={() => {
+                      setFormat("notebook");
+                      setReplace("");
+                      setError("");
+                    }}
+                  />
+                  <span>Databricks Notebook</span>
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="ws-format"
+                    checked={format === "script"}
+                    onChange={() => {
+                      setFormat("script");
+                      setReplace("");
+                      setError("");
+                    }}
+                  />
+                  <span>Python file (.py)</span>
+                </label>
+              </div>
+            </div>
+          )}
           <div className="field">
             <label htmlFor="ws-name">Name</label>
             <input
@@ -450,9 +610,28 @@ export function SaveToWorkspaceDialog(props: {
               onFocus={(e) => e.target.setSelectionRange(0, kind.nameEnd(e.target.value))}
             />
             <span className="hint">
-              {kind.savedAs(target)} {props.note ?? "The scratch copy is removed once it is saved."}
+              {allowFormat ? (
+                format === "script" ? (
+                  <>
+                    Saved as a Python workspace file, <span className="mono">{target || "name.py"}</span>.
+                  </>
+                ) : (
+                  <>
+                    Saved as a Python notebook, <span className="mono">{target || "name"}</span>.
+                  </>
+                )
+              ) : (
+                kind.savedAs(target)
+              )}{" "}
+              {keepLocal
+                ? "Your local scratch copy stays untouched."
+                : (props.note ?? "The scratch copy is removed once it is saved.")}
             </span>
           </div>
+          <label className="check">
+            <input type="checkbox" checked={keepLocal} onChange={(e) => setKeepLocal(e.target.checked)} />
+            <span>Keep local scratch copy (publish a copy instead of moving)</span>
+          </label>
           {replace && (
             <p className="ws-warn" role="alert">
               <strong>{target}</strong> already exists in this folder. Save again to replace it.
@@ -473,7 +652,77 @@ export function SaveToWorkspaceDialog(props: {
             className={replace ? "btn danger" : "btn primary"}
             disabled={busy || !folder || !target}
           >
-            {busy ? "Saving…" : replace ? "Replace" : "Save"}
+            {busy ? "Publishing…" : replace ? "Replace" : "Publish"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Converts a scratchpad into a permanent local file (e.g. inside a Git repo or project folder). */
+export function ConvertToLocalDialog(props: {
+  name: string;
+  isNotebook?: boolean;
+  onClose: () => void;
+  onConvert: (opts: { keepCopy: boolean; stripNotebookHeader: boolean }) => Promise<void>;
+}) {
+  const [keepCopy, setKeepCopy] = useState(false);
+  const [stripHeader, setStripHeader] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await props.onConvert({ keepCopy, stripNotebookHeader: stripHeader });
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Convert to project file" onClose={props.onClose} locked={busy}>
+      <form onSubmit={submit}>
+        <div className="dialog-body">
+          <p>
+            Save <strong className="mono">{props.name}</strong> into a permanent local folder (such as a Git
+            repository or project directory).
+          </p>
+          <div className="field">
+            <span className="label">Scratchpad handling</span>
+            <div className="choice">
+              <label>
+                <input type="radio" name="local-mode" checked={!keepCopy} onChange={() => setKeepCopy(false)} />
+                <span>Move (remove scratch copy)</span>
+              </label>
+              <label>
+                <input type="radio" name="local-mode" checked={keepCopy} onChange={() => setKeepCopy(true)} />
+                <span>Copy (keep scratchpad)</span>
+              </label>
+            </div>
+          </div>
+          {props.isNotebook && (
+            <label className="check">
+              <input type="checkbox" checked={stripHeader} onChange={(e) => setStripHeader(e.target.checked)} />
+              <span>Convert to plain Python script (remove Databricks notebook cell headers)</span>
+            </label>
+          )}
+          {error && (
+            <p className="inline-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+        <div className="dialog-foot">
+          <button type="button" className="btn" onClick={props.onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {busy ? "Choosing location…" : "Choose folder…"}
           </button>
         </div>
       </form>

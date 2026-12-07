@@ -43,3 +43,49 @@ export function toggleFavorite(favs: Favorite[], catalog: string, schema?: strin
   }
   return sortFavorites([...favs, schema ? { catalog, schema } : { catalog }]);
 }
+
+/** How a schema should present its tables and volumes so mixed schemas stay scannable. */
+export type SchemaLayout = "grouped" | "tables" | "volumes" | "empty";
+
+export function schemaLayout(opts: {
+  includeVolumes: boolean;
+  tableCount: number;
+  volumeCount: number;
+  tablesError?: boolean;
+  volumesError?: boolean;
+}): SchemaLayout {
+  const hasTables = opts.tableCount > 0 || !!opts.tablesError;
+  const hasVolumes = opts.includeVolumes && (opts.volumeCount > 0 || !!opts.volumesError);
+  if (hasTables && hasVolumes) return "grouped";
+  if (hasTables) return "tables";
+  if (hasVolumes) return "volumes";
+  return "empty";
+}
+
+/** Badge count for a schema row: its tables plus its volumes, once either has loaded. */
+export function schemaItemCount(opts: {
+  includeVolumes: boolean;
+  tablesReady: boolean;
+  tableCount: number;
+  volumesReady: boolean;
+  volumeCount: number;
+}): number | undefined {
+  if (!opts.includeVolumes) {
+    return opts.tablesReady ? opts.tableCount : undefined;
+  }
+  if (!opts.tablesReady && !opts.volumesReady) return undefined;
+  return (opts.tablesReady ? opts.tableCount : 0) + (opts.volumesReady ? opts.volumeCount : 0);
+}
+
+/**
+ * Returns the directory path to open in the Volumes view for a volume entry.
+ * Volumes and folders open themselves; files open their containing folder.
+ */
+export function volumeOpenTarget(path: string, isDir: boolean): string {
+  const clean = path.replace(/\/+$/, "");
+  if (isDir) return clean;
+  const parts = clean.split("/").filter(Boolean);
+  // /Volumes/<catalog>/<schema>/<volume> has 4 segments; never trim above the volume root.
+  if (parts.length <= 4) return clean;
+  return "/" + parts.slice(0, -1).join("/");
+}

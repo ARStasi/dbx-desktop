@@ -10,42 +10,77 @@ import {
   type RemoteFile,
   type Workspace,
 } from "../../bindings/dbx-desktop";
-import type { File as NotebookFile } from "../../bindings/dbx-desktop/internal/queries/models";
+import type { File as NotebookFile, HistoryEntry } from "../../bindings/dbx-desktop/internal/queries/models";
 import { ConfirmDialog } from "../dialogs";
+import { GenieIcon, GeniePanel, type GenieContextBadge, type GenieRunContext } from "../genie/GeniePanel";
+import { notebookCellSourceFromBlock, type GenieMode } from "../genie/model";
 import { displayName, errorText, relativeTime, shortHost, stateLabel } from "../lib";
 import { classify, needsConfirm, type Risk } from "../sqlsplit";
-import { PlaceBanner, ScratchPanel } from "../sql/ScratchFiles";
+import { CatalogTree } from "../sql/CatalogTree";
+import { HistoryPanel } from "../sql/HistoryPanel";
+import { PlaceBanner, ScratchPanel, TagBar } from "../sql/ScratchFiles";
 import { DeleteDialog } from "../sql/SqlView";
-import { ConflictDialog, NOTEBOOKS, SaveToWorkspaceDialog, WorkspacePanel, WsIcon } from "../sql/WorkspaceFiles";
+import { ConflictDialog, ConvertToLocalDialog, NOTEBOOKS, SaveToWorkspaceDialog, WorkspacePanel, WsIcon } from "../sql/WorkspaceFiles";
 import { CellEditor, type CellEditorHandle } from "./CellEditor";
 import { CellOutput, type CellRunState } from "./CellOutput";
 import { languageOf, planCell } from "./command";
-import { newCell, parseNotebook, serializeNotebook, type Cell } from "./format";
+import { HEADER, newCell, notebookToScript, parseNotebook, serializeNotebook, type Cell } from "./format";
 import { Markdown } from "./Markdown";
+import { ScriptEditor, type ScriptEditorHandle } from "./ScriptEditor";
 
 interface Tab {
   path: string;
   name: string;
+  format: "notebook" | "script";
   cells: Cell[];
+  /** Raw text for plain Python scripts (not wrapped in Databricks notebook headers). */
+  scriptContent: string;
   /** The source last written to or read from the file. */
   saved: string;
-  /** True while the cells hold changes not yet written to the file. */
+  hash: string;
+  tags: string[];
+  /** True while the tab holds changes not yet written to the file. */
   dirty: boolean;
   remote?: RemoteFile;
 }
 
+function serializeTab(t: Tab): string {
+  return t.format === "script" ? t.scriptContent : serializeNotebook(t.cells);
+}
+
+function isNotebookSource(text: string): boolean {
+  const first = text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n").split("\n")[0] ?? "";
+  return first.trim() === HEADER;
+}
+
 function toTab(t: NotebookTab): Tab {
+  const format: "notebook" | "script" = t.format === "script" ? "script" : "notebook";
   return {
     path: t.file.path,
     name: t.file.name,
-    cells: parseNotebook(t.content),
+    format,
+    cells: format === "notebook" ? parseNotebook(t.content) : [newCell(t.content)],
+    scriptContent: format === "script" ? t.content : "",
     saved: t.content,
+    hash: t.hash ?? "",
+    tags: t.tags ?? t.file.tags ?? [],
     dirty: false,
     remote: t.remote ?? undefined,
   };
 }
 
-type Side = "scratch" | "workspace";
+function scriptRunKey(path: string): string {
+  return `script:${path}`;
+}
+
+type Side = "catalog" | "scratch" | "workspace" | "history";
+
+const SIDE_LABELS: Record<Side, string> = {
+  catalog: "Catalog",
+  scratch: "Scratch",
+  workspace: "Workspace",
+  history: "History",
+};
 
 /** The compute choice for serverless, in place of a cluster ID. */
 const SERVERLESS = "serverless";
@@ -58,9 +93,10 @@ interface Compute {
 
 type Ask =
   | { kind: "start"; cluster: Cluster }
-  | { kind: "prod-run"; path: string; ids: string[]; compute: Compute; startsCluster: boolean }
+  | { kind: "prod-run"; path: string; ids: string[]; compute: Compute; startsCluster: boolean; scriptCode?: string }
   | { kind: "sql-run"; path: string; ids: string[]; statement: string; risk: Risk }
-  | { kind: "save"; path: string; name: string }
+  | { kind: "save"; path: string; name: string; format: "notebook" | "script" }
+  | { kind: "convert-local"; path: string; name: string; isNotebook: boolean }
   | { kind: "conflict"; path: string; missing: boolean }
   | { kind: "revert"; path: string }
   | { kind: "delete"; paths: string[] }
@@ -72,6 +108,7 @@ const CLUSTER_REFRESH_BUSY_MS = 8_000;
 const isMac = navigator.userAgent.includes("Mac");
 const RUN_KEYS = isMac ? "⌘ Return" : "Ctrl+Enter";
 const SAVE_KEYS = isMac ? "⌘S" : "Ctrl+S";
+const GENIE_KEYS = isMac ? "⌘I" : "Ctrl+I";
 
 const ACCESS_MODES: Record<string, string> = {
   USER_ISOLATION: "Standard (shared)",
@@ -129,7 +166,14 @@ function failedRun(msg: string): CellRun {
   };
 }
 
-export function NotebookView(props: { workspace: Workspace; visible: boolean; openRequest?: Completion | null }) {
+export function NotebookView(props: {
+  workspace: Workspace;
+  visible: boolean;
+  authEpoch?: number;
+  includeVolumes?: boolean;
+  openRequest?: Completion | null;
+  onOpenVolume?: (path: string) => void;
+}) {
   const ws = props.workspace;
   const profile = ws.profile.name;
 
@@ -145,10 +189,19 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [clusterId, setClusterId] = useState("");
   const [clusterError, setClusterError] = useState("");
-  const [side, setSide] = useState<Side>("scratch");
+  const [side, setSide] = useState<Side>("catalog");
+  const [sideWidth, setSideWidth] = useState(264);
+  const [sideResizing, setSideResizing] = useState(false);
+  const sideRef = useRef<HTMLElement>(null);
   const [files, setFiles] = useState<NotebookFile[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [allTags, setAllTags] = useState<string[]>([]);
+  const [kindFilter, setKindFilter] = useState<"all" | "notebook" | "script">("all");
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [ask, setAsk] = useState<Ask>(null);
   const [notice, setNotice] = useState("");
+  const [externalChange, setExternalChange] = useState<{ path: string; content: string; hash: string } | null>(null);
   const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);
   const [pushing, setPushing] = useState<string[]>([]);
   const [wsKey, setWsKey] = useState(0);
@@ -156,6 +209,12 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
   const [focused, setFocused] = useState<Record<string, string>>({});
   /** Markdown cells being edited rather than shown rendered. */
   const [editingMd, setEditingMd] = useState<Set<string>>(new Set());
+  const [genieOpen, setGenieOpen] = useState(false);
+  const [genieWidth, setGenieWidth] = useState(390);
+  const [scriptHasSelection, setScriptHasSelection] = useState(false);
+  const [genieQueue, setGenieQueue] = useState<{ id: string; prompt: string; mode?: GenieMode } | null>(null);
+
+  const scriptEditor = useRef<ScriptEditorHandle>(null);
 
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -190,11 +249,26 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     }
   }, [profile]);
 
-  const loadFiles = useCallback(() => {
-    NotebookService.ListNotebooks(profile)
-      .then((f) => setFiles(f ?? []))
+  const loadHistory = useCallback(() => {
+    NotebookService.NotebookHistory(profile)
+      .then((h) => setHistory(h ?? []))
       .catch(() => {});
   }, [profile]);
+
+  const loadTags = useCallback(() => {
+    NotebookService.AllNotebookTags(profile)
+      .then((t) => setAllTags(t ?? []))
+      .catch(() => {});
+  }, [profile]);
+
+  const loadFiles = useCallback(
+    (q = searchQuery, tags = selectedTags) => {
+      NotebookService.SearchNotebooks(profile, q, tags)
+        .then((f) => setFiles(f ?? []))
+        .catch(() => {});
+    },
+    [profile, searchQuery, selectedTags],
+  );
 
   useEffect(() => {
     let live = true;
@@ -224,10 +298,12 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         if (live) setLoaded(true);
       }
     })();
+    loadHistory();
+    loadTags();
     return () => {
       live = false;
     };
-  }, [profile, loadClusters]);
+  }, [profile, loadClusters, loadHistory, loadTags]);
 
   // Refresh cluster states, faster while one is starting.
   const busy = clusters.some((c) => ["PENDING", "RESTARTING", "TERMINATING", "RESIZING"].includes(c.state));
@@ -260,8 +336,56 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
   }, [loaded, profile, clusterId, tabPaths, active]);
 
   useEffect(() => {
-    if (side === "scratch") loadFiles();
-  }, [side, tabPaths, loadFiles]);
+    if (side !== "scratch") return;
+    const t = setTimeout(() => {
+      loadFiles(searchQuery, selectedTags);
+      loadTags();
+    }, searchQuery ? 120 : 0);
+    return () => clearTimeout(t);
+  }, [side, tabPaths, searchQuery, selectedTags, loadFiles, loadTags]);
+
+  // Detect external edits on disk when the window regains focus.
+  useEffect(() => {
+    if (!props.visible || !active) return;
+    const check = async () => {
+      const tab = tabsRef.current.find((t) => t.path === active);
+      if (!tab || !tab.hash || tab.remote) return;
+      try {
+        const st = await NotebookService.CheckNotebookChanged(tab.path, tab.hash);
+        if (!st.changed || st.missing) return;
+        const latest = tabsRef.current.find((t) => t.path === tab.path);
+        if (!latest) return;
+        const nextContent = st.content ?? "";
+        const nextHash = st.hash ?? "";
+        if (!latest.dirty) {
+          const nextFmt: "notebook" | "script" = isNotebookSource(nextContent) ? "notebook" : "script";
+          if (nextFmt === "script") scriptEditor.current?.replace(latest.path, nextContent);
+          setTabs((ts) =>
+            ts.map((t) =>
+              t.path === latest.path
+                ? {
+                    ...t,
+                    format: nextFmt,
+                    cells: nextFmt === "notebook" ? parseNotebook(nextContent) : [newCell(nextContent)],
+                    scriptContent: nextFmt === "script" ? nextContent : "",
+                    saved: nextContent,
+                    hash: nextHash,
+                    dirty: false,
+                  }
+                : t,
+            ),
+          );
+          setNotice(`Reloaded ${latest.name} after an external change on disk.`);
+        } else {
+          setExternalChange({ path: latest.path, content: nextContent, hash: nextHash });
+        }
+      } catch {
+        // Ignore transient stat/read errors on focus.
+      }
+    };
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [props.visible, active]);
 
   // ---------- Saving ----------
 
@@ -273,12 +397,14 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     }
     const tab = tabsRef.current.find((t) => t.path === path);
     if (!tab || !tab.dirty) return;
-    const content = serializeNotebook(tab.cells);
+    const content = serializeTab(tab);
     try {
       await NotebookService.WriteNotebook(path, content);
+      const st = await NotebookService.CheckNotebookChanged(path, "").catch(() => null);
+      const nextHash = st?.hash ?? tab.hash;
       setTabs((ts) =>
         ts.map((t) =>
-          t.path === path && serializeNotebook(t.cells) === content ? { ...t, saved: content, dirty: false } : t,
+          t.path === path && serializeTab(t) === content ? { ...t, saved: content, hash: nextHash, dirty: false } : t,
         ),
       );
     } catch (e) {
@@ -319,11 +445,31 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     [scheduleSave],
   );
 
+  /** Changes a plain Python script's source and saves it shortly after. */
+  const updateScript = useCallback(
+    (path: string, text: string) => {
+      setTabs((ts) =>
+        ts.map((t) => {
+          if (t.path !== path) return t;
+          const changed = text !== t.saved;
+          return {
+            ...t,
+            scriptContent: text,
+            dirty: changed || t.dirty,
+            remote: t.remote && changed ? { ...t.remote, unsaved: true } : t.remote,
+          };
+        }),
+      );
+      scheduleSave(path);
+    },
+    [scheduleSave],
+  );
+
   useEffect(() => {
     const pending = timers.current;
     return () => {
       for (const t of tabsRef.current) {
-        if (t.dirty) NotebookService.WriteNotebook(t.path, serializeNotebook(t.cells)).catch(() => {});
+        if (t.dirty) NotebookService.WriteNotebook(t.path, serializeTab(t)).catch(() => {});
       }
       pending.forEach(clearTimeout);
       pending.clear();
@@ -364,6 +510,88 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     }
   };
 
+  const newScriptTab = async () => {
+    try {
+      addTab(toTab(await NotebookService.NewScript(profile)));
+    } catch (e) {
+      setNotice(errorText(e));
+    }
+  };
+
+  const openNewScriptWithCode = useCallback(
+    async (code: string) => {
+      try {
+        const t = await NotebookService.NewScript(profile);
+        await NotebookService.WriteNotebook(t.file.path, code);
+        addTab(toTab(await NotebookService.OpenNotebookWithLink(profile, t.file.path)));
+      } catch (e) {
+        setNotice(errorText(e));
+      }
+    },
+    [profile],
+  );
+
+  const toggleTabFormat = async (path: string) => {
+    const tab = tabsRef.current.find((t) => t.path === path);
+    if (!tab) return;
+    await saveNow(path);
+    const latest = tabsRef.current.find((t) => t.path === path);
+    if (!latest) return;
+    if (latest.format === "script") {
+      const cells = parseNotebook(latest.scriptContent);
+      const nextSrc = serializeNotebook(cells);
+      try {
+        await NotebookService.WriteNotebook(path, nextSrc);
+        const st = await NotebookService.CheckNotebookChanged(path, "").catch(() => null);
+        setTabs((ts) =>
+          ts.map((t) =>
+            t.path === path
+              ? {
+                  ...t,
+                  format: "notebook",
+                  cells,
+                  saved: nextSrc,
+                  hash: st?.hash ?? t.hash,
+                  dirty: false,
+                  remote: t.remote && { ...t.remote, unsaved: true },
+                }
+              : t,
+          ),
+        );
+        if (side === "scratch") loadFiles();
+        setNotice(`Converted ${latest.name} to Databricks notebook format.`);
+      } catch (e) {
+        setNotice(errorText(e));
+      }
+    } else {
+      const nextSrc = notebookToScript(latest.cells);
+      try {
+        await NotebookService.WriteNotebook(path, nextSrc);
+        const st = await NotebookService.CheckNotebookChanged(path, "").catch(() => null);
+        scriptEditor.current?.replace(path, nextSrc);
+        setTabs((ts) =>
+          ts.map((t) =>
+            t.path === path
+              ? {
+                  ...t,
+                  format: "script",
+                  scriptContent: nextSrc,
+                  saved: nextSrc,
+                  hash: st?.hash ?? t.hash,
+                  dirty: false,
+                  remote: t.remote && { ...t.remote, unsaved: true },
+                }
+              : t,
+          ),
+        );
+        if (side === "scratch") loadFiles();
+        setNotice(`Converted ${latest.name} to a plain Python script.`);
+      } catch (e) {
+        setNotice(errorText(e));
+      }
+    }
+  };
+
   const pickFile = async () => {
     try {
       const path = await NotebookService.PickNotebook();
@@ -373,12 +601,13 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     }
   };
 
-  /** Stops a notebook's running and queued cells. */
+  /** Stops a notebook's running and queued cells (or a running script). */
   const stopNotebook = (path: string) => {
     stops.current.set(path, (stops.current.get(path) ?? 0) + 1);
     const tab = tabsRef.current.find((t) => t.path === path);
     if (!tab) return;
     const ids = new Set(tab.cells.map((c) => c.id));
+    ids.add(scriptRunKey(path));
     for (const [id, r] of Object.entries(runsRef.current)) {
       if (ids.has(id) && r.phase !== "done") NotebookService.CancelCell(r.runId).catch(() => {});
     }
@@ -393,11 +622,24 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         `${closing.name} has edits that are not saved to the workspace. They are kept on this computer and come back when you open it again.`,
       );
     }
-    if (closing?.remote) setWsKey((n) => n + 1);
+    if (closing?.remote) {
+      setWsKey((n) => n + 1);
+    } else if (closing) {
+      const empty =
+        closing.format === "script"
+          ? !closing.scriptContent.trim()
+          : closing.cells.every((c) => !c.source.trim());
+      if (empty) {
+        const pruned = await NotebookService.PruneEmptyUntitled(profile, path).catch(() => false);
+        if (pruned && side === "scratch") loadFiles();
+      }
+    }
     // Closing a notebook ends its Python session, as detaching does in Databricks.
     stopNotebook(path);
     NotebookService.EndSession(profile, path).catch(() => {});
     setSessions((s) => without(s, path));
+    scriptEditor.current?.forget(path);
+    if (externalChange?.path === path) setExternalChange(null);
     const idx = list.findIndex((t) => t.path === path);
     const rest = list.filter((t) => t.path !== path);
     setTabs(rest);
@@ -405,6 +647,14 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
   };
 
   const movePath = (oldPath: string, newPath: string) => {
+    scriptEditor.current?.rename(oldPath, newPath);
+    setRuns((rs) => {
+      const oldKey = scriptRunKey(oldPath);
+      const newKey = scriptRunKey(newPath);
+      if (!rs[oldKey] || oldKey === newKey) return rs;
+      const { [oldKey]: moved, ...others } = rs;
+      return { ...others, [newKey]: moved };
+    });
     setSessions((s) => {
       if (!s[oldPath] || oldPath === newPath) return s;
       const { [oldPath]: moved, ...others } = s;
@@ -420,17 +670,33 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     setActive((a) => (a === oldPath ? newPath : a));
   };
 
+  const renameFile = async (path: string, newName: string) => {
+    await saveNow(path);
+    try {
+      const f = await NotebookService.RenameNotebook(profile, path, newName);
+      setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, path: f.path, name: f.name, tags: f.tags ?? t.tags } : t)));
+      movePath(path, f.path);
+      if (side === "scratch") loadFiles();
+    } catch (e) {
+      setNotice(errorText(e));
+    }
+  };
+
   const commitRename = async () => {
     if (!renaming) return;
     const { path, value } = renaming;
     setRenaming(null);
     const tab = tabsRef.current.find((t) => t.path === path);
     if (!tab || !value.trim() || value.trim() === tab.name) return;
-    await saveNow(path);
+    await renameFile(path, value);
+  };
+
+  const updateTags = async (path: string, nextTags: string[]) => {
     try {
-      const f = await NotebookService.RenameNotebook(profile, path, value);
-      setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, path: f.path, name: f.name } : t)));
-      movePath(path, f.path);
+      const saved = (await NotebookService.SetNotebookTags(profile, path, nextTags)) ?? [];
+      setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, tags: saved } : t)));
+      loadTags();
+      if (side === "scratch") loadFiles();
     } catch (e) {
       setNotice(errorText(e));
     }
@@ -513,17 +779,17 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     if (!tab || pushing.includes(path)) return;
     await saveNow(path);
     if (!tab.remote) {
-      setAsk({ kind: "save", path, name: suggestedName(tab.name) });
+      setAsk({ kind: "save", path, name: suggestedName(tab.name), format: tab.format });
       return;
     }
     const before = tabsRef.current.find((t) => t.path === path);
-    const content = before ? serializeNotebook(before.cells) : "";
+    const content = before ? serializeTab(before) : "";
     setPushing((p) => [...p, path]);
     try {
       const res = await NotebookService.PushNotebook(profile, path, force);
       if (res.status === "saved" && res.remote) {
         const latest = tabsRef.current.find((t) => t.path === path);
-        setRemote(path, { ...res.remote, unsaved: !!latest && serializeNotebook(latest.cells) !== content });
+        setRemote(path, { ...res.remote, unsaved: !!latest && serializeTab(latest) !== content });
         setNotice("");
         setWsKey((n) => n + 1);
       } else {
@@ -544,6 +810,7 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     }
     try {
       const t = toTab(await NotebookService.ReloadNotebookFromWorkspace(profile, path));
+      if (t.format === "script") scriptEditor.current?.replace(path, t.scriptContent);
       // New cells get new ids, so their editors start fresh.
       setTabs((ts) => ts.map((x) => (x.path === path ? { ...t, path, name: x.name } : x)));
       setNotice("");
@@ -558,10 +825,28 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
   useEffect(() => {
     if (!props.visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "s" || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
-      e.preventDefault();
-      if (document.querySelector("dialog[open]") || !active) return;
-      saveRef.current(active);
+      if (e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (document.querySelector("dialog[open]") || !active) return;
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        const tab = tabsRef.current.find((t) => t.path === active);
+        if (tab && !tab.remote) {
+          e.preventDefault();
+          setRenaming({ path: tab.path, value: tab.name });
+        }
+        return;
+      }
+      if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") {
+        e.preventDefault();
+        if (document.querySelector("dialog[open]") || !active) return;
+        saveRef.current(active);
+      } else if (k === "i") {
+        e.preventDefault();
+        if (document.querySelector("dialog[open]")) return;
+        setGenieOpen((o) => !o);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -701,6 +986,7 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         );
       }
       setRuns((rs) => (rs[id]?.runId === runId ? { ...rs, [id]: { ...rs[id], phase: "done", status: undefined, result } } : rs));
+      loadHistory();
       if (status !== "finished") { stopped = true; completionStatus = status; }
     }
     const tab = tabsRef.current.find((t) => t.cells.some((c) => ids.includes(c.id)));
@@ -709,6 +995,77 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         id: runIds.get(ids[0])!, kind: "notebooks", profile, path: tab.path, name: tab.name, status: completionStatus,
       }).catch(() => {});
     }
+  };
+
+  /** Runs a plain Python script (or its active selection) on the chosen compute. */
+  const executeScript = async (path: string, code: string) => {
+    const target = compute;
+    if (!target || !code.trim()) return;
+    await saveNow(path);
+    const key = scriptRunKey(path);
+    const runId = crypto.randomUUID();
+    setRun(key, { runId, phase: "running", startedAt: Date.now(), clusterName: target.name });
+    let result: CellRun;
+    try {
+      result = await NotebookService.RunCell(profile, target.id, path, code, runId);
+    } catch (e) {
+      result = failedRun(errorText(e));
+    }
+    const currentKey = Object.keys(runsRef.current).find((k) => runsRef.current[k].runId === runId) ?? key;
+    const nowPath = currentKey.startsWith("script:") ? currentKey.slice("script:".length) : path;
+    const status = result.output.status;
+    if (status !== "failed" && (status !== "cancelled" || result.started)) {
+      setSessions((s) => ({ ...s, [nowPath]: target.id }));
+    }
+    if (target.id !== SERVERLESS) loadClusters();
+    if (result.lost) {
+      setNotice(
+        target.id === SERVERLESS
+          ? "The Python session had stopped. A new session started; variables from earlier runs are gone."
+          : `The Python session on ${target.name} had ended, probably because the cluster restarted. A new session started; variables from earlier runs are gone.`,
+      );
+    }
+    setRuns((rs) =>
+      rs[currentKey]?.runId === runId
+        ? { ...rs, [currentKey]: { ...rs[currentKey], phase: "done", status: undefined, result } }
+        : rs,
+    );
+    loadHistory();
+    const tab = tabsRef.current.find((t) => t.path === nowPath);
+    if (tab) {
+      DesktopService.NotifyCompletion({
+        id: runId,
+        kind: "notebooks",
+        profile,
+        path: tab.path,
+        name: tab.name,
+        status,
+      }).catch(() => {});
+    }
+  };
+
+  const runScript = (path: string) => {
+    if (!compute) {
+      setNotice("Choose a cluster or serverless first.");
+      return;
+    }
+    const key = scriptRunKey(path);
+    if (runsRef.current[key] && runsRef.current[key].phase !== "done") return;
+    const code = scriptEditor.current?.runTarget() ?? tabsRef.current.find((t) => t.path === path)?.scriptContent.trim() ?? "";
+    if (!code) {
+      setNotice("There is no Python code to run.");
+      return;
+    }
+    setNotice("");
+    const startsCluster = !serverless && !!cluster && (cluster.state === "TERMINATED" || cluster.state === "ERROR");
+    if (
+      ws.meta.prod &&
+      (startsCluster || (sessionsRef.current[path] !== compute.id && !prodOk.current.has(`${path}\n${compute.id}`)))
+    ) {
+      setAsk({ kind: "prod-run", path, ids: [], compute, startsCluster, scriptCode: code });
+      return;
+    }
+    executeScript(path, code);
   };
 
   /** Checks a run against production and destructive-SQL rules, then runs it. */
@@ -798,6 +1155,7 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     const tab = tabsRef.current.find((t) => t.path === path);
     if (!tab) return;
     const ids = new Set(tab.cells.map((c) => c.id));
+    ids.add(scriptRunKey(path));
     setRuns((rs) => Object.fromEntries(Object.entries(rs).filter(([k, r]) => !ids.has(k) || r.phase !== "done")));
   };
 
@@ -811,7 +1169,12 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
     await loadClusters();
   };
 
-  const anyRunning = !!activeTab && activeTab.cells.some((c) => runs[c.id] && runs[c.id].phase !== "done");
+  const scriptRun = activeTab && activeTab.format === "script" ? runs[scriptRunKey(activeTab.path)] : undefined;
+  const anyRunning =
+    !!activeTab &&
+    (activeTab.format === "script"
+      ? !!scriptRun && scriptRun.phase !== "done"
+      : activeTab.cells.some((c) => runs[c.id] && runs[c.id].phase !== "done"));
   const canStart = cluster && (cluster.state === "TERMINATED" || cluster.state === "ERROR");
   const clusterReady = cluster && (cluster.state === "RUNNING" || cluster.state === "RESIZING");
   const sessionName =
@@ -821,21 +1184,263 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         ? (clusters.find((c) => c.id === sessionCluster)?.name ?? "another cluster")
         : "";
 
+  const focusedId = activeTab ? focused[activeTab.path] : undefined;
+  const focusedIndex = activeTab
+    ? Math.max(0, activeTab.cells.findIndex((c) => c.id === focusedId))
+    : 0;
+  const focusedCell = activeTab?.cells[focusedIndex];
+  const focusedLang = focusedCell ? languageOf(focusedCell.source) : "python";
+  const activeCellError = (() => {
+    if (!activeTab) return "";
+    const check = (id: string) => {
+      const out = runs[id]?.result?.output;
+      if (out && (out.status === "error" || out.status === "failed")) {
+        return out.detail?.trim() || out.error || "";
+      }
+      return "";
+    };
+    if (activeTab.format === "script") {
+      return check(scriptRunKey(activeTab.path));
+    }
+    if (focusedCell) {
+      const e = check(focusedCell.id);
+      if (e) return e;
+    }
+    for (let i = activeTab.cells.length - 1; i >= 0; i--) {
+      const e = check(activeTab.cells[i].id);
+      if (e) return e;
+    }
+    return "";
+  })();
+
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+
+  const getGenieContext = useCallback(
+    async (mode: GenieMode): Promise<GenieRunContext> => {
+      const tab = tabsRef.current.find((t) => t.path === active);
+      if (tab && mode === "edit") {
+        await saveNow(tab.path);
+      }
+      const latest = tabsRef.current.find((t) => t.path === active);
+      const content = latest ? serializeTab(latest) : "";
+      if (latest?.format === "script") {
+        const out = runsRef.current[scriptRunKey(latest.path)]?.result?.output;
+        const errText = out && (out.status === "error" || out.status === "failed") ? out.detail?.trim() || out.error || "" : "";
+        return {
+          filePath: latest.path,
+          fileName: latest.name,
+          selection: scriptEditor.current?.selection() ?? "",
+          activeContent: content,
+          computeName: compute?.name ?? "Serverless",
+          cellLanguage: "python",
+          lastError: errText,
+        };
+      }
+      const fId = latest ? focusedRef.current[latest.path] : undefined;
+      const idx = latest ? Math.max(0, latest.cells.findIndex((c) => c.id === fId)) : -1;
+      const cell = latest && idx >= 0 ? latest.cells[idx] : undefined;
+      let errText = "";
+      if (latest) {
+        const readErr = (id: string) => {
+          const out = runsRef.current[id]?.result?.output;
+          if (out && (out.status === "error" || out.status === "failed")) {
+            return out.detail?.trim() || out.error || "";
+          }
+          return "";
+        };
+        if (cell) errText = readErr(cell.id);
+        if (!errText) {
+          for (let i = latest.cells.length - 1; i >= 0; i--) {
+            const e = readErr(latest.cells[i].id);
+            if (e) {
+              errText = e;
+              break;
+            }
+          }
+        }
+      }
+      return {
+        filePath: latest?.path ?? "",
+        fileName: latest?.name ?? "",
+        activeContent: content,
+        computeName: compute?.name ?? "Serverless",
+        cellIndex: cell ? idx + 1 : 0,
+        cellLanguage: cell ? languageOf(cell.source) : "",
+        cellSource: cell?.source ?? "",
+        lastError: errText,
+      };
+    },
+    [active, saveNow, compute?.name],
+  );
+
+  const applyGenieFileUpdate = useCallback((filePath: string, newContent: string) => {
+    const timer = timers.current.get(filePath);
+    if (timer) {
+      clearTimeout(timer);
+      timers.current.delete(filePath);
+    }
+    const nextFmt: "notebook" | "script" = isNotebookSource(newContent) ? "notebook" : "script";
+    if (nextFmt === "script") scriptEditor.current?.replace(filePath, newContent);
+    const parsed = nextFmt === "notebook" ? parseNotebook(newContent) : [newCell(newContent)];
+    setTabs((ts) =>
+      ts.map((t) =>
+        t.path === filePath
+          ? {
+              ...t,
+              format: nextFmt,
+              cells: parsed,
+              scriptContent: nextFmt === "script" ? newContent : "",
+              saved: newContent,
+              dirty: false,
+              remote: t.remote && { ...t.remote, unsaved: true },
+            }
+          : t,
+      ),
+    );
+  }, []);
+
+  const undoGenieFileUpdate = useCallback(
+    async (filePath: string, previousContent: string) => {
+      try {
+        await NotebookService.WriteNotebook(filePath, previousContent);
+        applyGenieFileUpdate(filePath, previousContent);
+      } catch (e) {
+        setNotice(`Could not undo Genie change: ${errorText(e)}`);
+      }
+    },
+    [applyGenieFileUpdate],
+  );
+
+  const insertGenieCell = (lang: string, code: string) => {
+    if (!activeTab) return;
+    if (activeTab.format === "script") {
+      scriptEditor.current?.insert(code);
+      return;
+    }
+    const src = notebookCellSourceFromBlock(lang, code);
+    if (!src) return;
+    const afterIdx = focusedCell ? focusedIndex + 1 : activeTab.cells.length;
+    addCell(activeTab.path, afterIdx, src);
+  };
+
+  const replaceGenieCell = (lang: string, code: string) => {
+    if (!activeTab) return;
+    if (activeTab.format === "script") {
+      scriptEditor.current?.replaceSelectionOrAll(code);
+      return;
+    }
+    const src = notebookCellSourceFromBlock(lang, code);
+    if (!src) return;
+    const target = focusedCell ?? activeTab.cells[0];
+    if (!target) {
+      addCell(activeTab.path, 0, src);
+      return;
+    }
+    editors.current.get(target.id)?.replace(src);
+    setCellSource(activeTab.path, target.id, src);
+  };
+
+  const replaceGenieNotebook = (code: string) => {
+    if (!activeTab) return;
+    if (activeTab.format === "script") {
+      scriptEditor.current?.replace(activeTab.path, code);
+      updateScript(activeTab.path, code);
+      return;
+    }
+    const parsed = parseNotebook(code);
+    updateCells(activeTab.path, () => parsed);
+  };
+
+  const genieBadges: GenieContextBadge[] = [];
+  if (activeTab) genieBadges.push({ label: activeTab.name, title: activeTab.path });
+  if (compute) genieBadges.push({ label: compute.name });
+  if (activeTab?.format === "script") {
+    genieBadges.push({ label: "Python script" });
+    if (scriptHasSelection) genieBadges.push({ label: "Selection active" });
+  } else if (focusedCell) {
+    genieBadges.push({ label: `Cell #${focusedIndex + 1} (${focusedLang})` });
+  }
+  if (activeCellError) genieBadges.push({ label: "Error attached", tone: "err" });
+
+  const startSideResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const left = sideRef.current?.getBoundingClientRect().left ?? 0;
+    setSideResizing(true);
+    const onMove = (ev: MouseEvent) => {
+      setSideWidth(Math.max(220, Math.min(460, ev.clientX - left)));
+    };
+    const onUp = () => {
+      setSideResizing(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const insertFromCatalog = (text: string) => {
+    if (!activeTab) {
+      navigator.clipboard?.writeText(text).then(
+        () => setNotice(`Copied ${text}`),
+        () => {},
+      );
+      return;
+    }
+    if (activeTab.format === "script") {
+      scriptEditor.current?.insert(text);
+      return;
+    }
+    const target = focusedCell ?? activeTab.cells[0];
+    if (!target) return;
+    const ed = editors.current.get(target.id);
+    if (ed) {
+      ed.insert(text);
+      return;
+    }
+    // Target cell is currently rendered Markdown; switch it into edit mode and append.
+    updateCells(activeTab.path, (cs) =>
+      cs.map((c) => (c.id === target.id ? { ...c, source: c.source ? `${c.source}${text}` : text } : c)),
+    );
+    setEditingMd((s) => new Set([...s, target.id]));
+  };
+
   return (
-    <div className="sql notebook" data-file-drop-target>
-      <aside className="side" aria-label="Notebooks">
+    <div
+      className={`sql notebook${genieOpen ? " with-genie" : ""}`}
+      style={
+        {
+          ["--side-width" as string]: `${sideWidth}px`,
+          ...(genieOpen ? { ["--genie-width" as string]: `${genieWidth}px` } : {}),
+        } as React.CSSProperties
+      }
+      data-file-drop-target
+    >
+      <aside className="side" ref={sideRef} aria-label="Notebooks">
+        <div
+          className={`side-resizer${sideResizing ? " active" : ""}`}
+          onMouseDown={startSideResize}
+          title="Drag to resize sidebar"
+        />
         <div className="side-tabs" role="tablist">
-          <button role="tab" aria-selected={side === "scratch"} onClick={() => setSide("scratch")}>
-            Scratch
-          </button>
-          <button role="tab" aria-selected={side === "workspace"} onClick={() => setSide("workspace")}>
-            Workspace
-          </button>
+          {(Object.keys(SIDE_LABELS) as Side[]).map((s) => (
+            <button key={s} role="tab" aria-selected={side === s} onClick={() => setSide(s)}>
+              {SIDE_LABELS[s]}
+            </button>
+          ))}
         </div>
+        <CatalogTree
+          profile={profile}
+          authEpoch={props.authEpoch}
+          includeVolumes={props.includeVolumes}
+          hidden={side !== "catalog"}
+          onInsert={insertFromCatalog}
+          onOpenVolume={props.onOpenVolume}
+        />
         {side === "workspace" && (
           <>
             <PlaceBanner kind="workspace" title="Workspace" detail={shortHost(ws.profile.host)}>
-              Python notebooks stored in Databricks. Edits stay on this computer until you save with {SAVE_KEYS}.
+              Python notebooks and .py files stored in Databricks. Edits stay on this computer until you save with {SAVE_KEYS}.
             </PlaceBanner>
             <WorkspacePanel
               kind={NOTEBOOKS}
@@ -848,9 +1453,14 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
         )}
         {side === "scratch" && (
           <>
-            <PlaceBanner kind="scratch" title="Scratch" detail={dir} detailTitle={dir}>
-              Local notebooks on this computer, saved as you type. Not in Databricks until you save one to the
-              workspace.
+            <PlaceBanner
+              kind="scratch"
+              title="Scratch"
+              detail={dir}
+              detailTitle={dir}
+              onReveal={dir ? () => DesktopService.RevealPath(dir).catch((e) => setNotice(errorText(e))) : undefined}
+            >
+              Local notebooks and Python scripts on this computer, saved as you type. Not in Databricks until you publish.
             </PlaceBanner>
             <div className="side-body">
               <ScratchPanel
@@ -858,20 +1468,53 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
                 current={activeTab && !activeTab.remote ? activeTab.path : undefined}
                 onOpen={openPath}
                 onDelete={(paths) => paths.length && setAsk({ kind: "delete", paths })}
-                empty="No scratch notebooks yet. Use ＋ above the cells to start one."
+                onRename={renameFile}
+                onReveal={(p) => DesktopService.RevealPath(p).catch((e) => setNotice(errorText(e)))}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                allTags={allTags}
+                activeTags={selectedTags}
+                onToggleTag={(t) =>
+                  setSelectedTags((xs) => (xs.includes(t) ? xs.filter((x) => x !== t) : [...xs, t]))
+                }
+                onClearTags={() => setSelectedTags([])}
+                showKindFilter
+                kindFilter={kindFilter}
+                onKindFilterChange={setKindFilter}
+                ext=".py"
+                empty="No scratch notebooks or scripts yet. Use ＋ above to start one."
               />
               <div className="scratch-foot">
                 <button className="link" onClick={pickFile}>
-                  Open a .py notebook from elsewhere…
+                  Open a .py file from elsewhere…
                 </button>
               </div>
             </div>
           </>
         )}
+        {side === "history" && (
+          <HistoryPanel
+            entries={history}
+            currentFilePath={activeTab?.path}
+            emptyText="No Python runs recorded in this workspace yet."
+            insertLabel={activeTab?.format === "script" ? "Insert" : "Add cell"}
+            onInsert={(code) => {
+              if (!activeTab) return;
+              if (activeTab.format === "script") {
+                scriptEditor.current?.insert(code);
+              } else {
+                const afterIdx = focusedCell ? focusedIndex + 1 : activeTab.cells.length;
+                addCell(activeTab.path, afterIdx, code);
+              }
+            }}
+            onOpenNewTab={openNewScriptWithCode}
+            onOpenFile={openPath}
+          />
+        )}
       </aside>
 
       <section className="work">
-        <div className="tabstrip" role="tablist" aria-label="Open notebooks">
+        <div className="tabstrip" role="tablist" aria-label="Open notebooks and scripts">
           {tabs.map((t) => (
             <div
               key={t.path}
@@ -884,7 +1527,7 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
                 <input
                   className="qtab-input"
                   autoFocus
-                  aria-label="Notebook name"
+                  aria-label="File name"
                   value={renaming.value}
                   onChange={(e) => setRenaming({ path: t.path, value: e.target.value })}
                   onFocus={(e) => {
@@ -904,7 +1547,10 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
                   onDoubleClick={() => !t.remote && setRenaming({ path: t.path, value: t.name })}
                 >
                   {t.remote && <WsIcon kind="cloud" className="qtab-ws" />}
-                  <span className="qtab-label">{t.remote ? t.name.replace(/\.py$/i, "") : t.name}</span>
+                  {t.format === "script" && <span className="kind-pill kind-script tab-kind">PY</span>}
+                  <span className="qtab-label">
+                    {t.remote && t.remote.kind !== "file" ? t.name.replace(/\.py$/i, "") : t.name}
+                  </span>
                   {sessions[t.path] && (
                     <span className="session-dot" title="Has a live Python session" aria-label="live session" />
                   )}
@@ -928,22 +1574,54 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
               </button>
             </div>
           ))}
-          <button className="qtab-add" onClick={newTab} aria-label="New notebook" title="New notebook">
+          <button className="qtab-add" onClick={newTab} aria-label="New notebook" title="New Databricks notebook">
             ＋
+          </button>
+          <button
+            className="qtab-add qtab-add-script"
+            onClick={newScriptTab}
+            aria-label="New Python script"
+            title="New plain Python script (.py)"
+          >
+            ＋ .py
           </button>
         </div>
 
         <div className="toolbar">
-          <button
-            className="btn primary"
-            onClick={() => activeTab && runAll(activeTab.path)}
-            disabled={!activeTab || anyRunning || !compute}
-          >
-            Run all
-          </button>
+          {activeTab?.format === "script" ? (
+            <button
+              className="btn primary"
+              onClick={() => activeTab && runScript(activeTab.path)}
+              disabled={!activeTab || anyRunning || !compute}
+              title={`Run selection, or whole script (${RUN_KEYS})`}
+            >
+              {scriptHasSelection ? "Run selection" : "Run script"} <span className="keys">{RUN_KEYS}</span>
+            </button>
+          ) : (
+            <button
+              className="btn primary"
+              onClick={() => activeTab && runAll(activeTab.path)}
+              disabled={!activeTab || anyRunning || !compute}
+            >
+              Run all
+            </button>
+          )}
           {anyRunning && (
             <button className="btn" onClick={() => activeTab && stopNotebook(activeTab.path)}>
               Stop
+            </button>
+          )}
+          {activeTab && !activeTab.remote && (
+            <button
+              className="btn"
+              onClick={() => toggleTabFormat(activeTab.path)}
+              title={
+                activeTab.format === "script"
+                  ? "Add Databricks notebook cell headers to edit in cell mode"
+                  : "Convert to a plain Python script without Databricks cell headers"
+              }
+            >
+              {activeTab.format === "script" ? "To notebook" : "To script"}
             </button>
           )}
           {activeTab?.remote ? (
@@ -970,14 +1648,32 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
               </span>
             </>
           ) : (
-            <button
-              className="btn"
-              onClick={() => activeTab && saveToWorkspace(activeTab.path)}
-              disabled={!activeTab}
-              title="Keep this notebook in the Databricks workspace"
-            >
-              Save to workspace… <span className="keys">{SAVE_KEYS}</span>
-            </button>
+            <>
+              <button
+                className="btn"
+                onClick={() => activeTab && saveToWorkspace(activeTab.path)}
+                disabled={!activeTab}
+                title="Publish to the Databricks workspace"
+              >
+                Publish… <span className="keys">{SAVE_KEYS}</span>
+              </button>
+              <button
+                className="btn"
+                onClick={() =>
+                  activeTab &&
+                  setAsk({
+                    kind: "convert-local",
+                    path: activeTab.path,
+                    name: activeTab.name,
+                    isNotebook: activeTab.format === "notebook",
+                  })
+                }
+                disabled={!activeTab}
+                title="Save or move this scratchpad into a permanent local project folder"
+              >
+                To project…
+              </button>
+            </>
           )}
           <span className="toolbar-gap" />
           <label className="muted" htmlFor="cluster-select">
@@ -1012,6 +1708,14 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
               Start
             </button>
           )}
+          <button
+            className="btn genie-toggle"
+            aria-pressed={genieOpen}
+            onClick={() => setGenieOpen((o) => !o)}
+            title={`Toggle Genie Code CLI assistant (${GENIE_KEYS})`}
+          >
+            <GenieIcon className="genie-spark" /> Genie <span className="keys">{GENIE_KEYS}</span>
+          </button>
         </div>
 
         {activeTab && (
@@ -1054,6 +1758,57 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
           </div>
         )}
 
+        {activeTab && !activeTab.remote && (
+          <TagBar
+            tags={activeTab.tags}
+            allTags={allTags}
+            onChange={(next) => updateTags(activeTab.path, next)}
+          />
+        )}
+
+        {externalChange && externalChange.path === activeTab?.path && (
+          <div className="sql-notice" role="status">
+            <span>{activeTab.name} was modified on disk outside dbx-desktop.</span>
+            <span className="row">
+              <button
+                className="link"
+                onClick={() => {
+                  const ext = externalChange;
+                  const nextFmt: "notebook" | "script" = isNotebookSource(ext.content) ? "notebook" : "script";
+                  if (nextFmt === "script") scriptEditor.current?.replace(ext.path, ext.content);
+                  setTabs((ts) =>
+                    ts.map((t) =>
+                      t.path === ext.path
+                        ? {
+                            ...t,
+                            format: nextFmt,
+                            cells: nextFmt === "notebook" ? parseNotebook(ext.content) : [newCell(ext.content)],
+                            scriptContent: nextFmt === "script" ? ext.content : "",
+                            saved: ext.content,
+                            hash: ext.hash,
+                            dirty: false,
+                          }
+                        : t,
+                    ),
+                  );
+                  setExternalChange(null);
+                }}
+              >
+                Reload from disk
+              </button>
+              <button
+                className="link"
+                onClick={() => {
+                  setExternalChange(null);
+                  saveNow(activeTab.path);
+                }}
+              >
+                Keep mine
+              </button>
+            </span>
+          </div>
+        )}
+
         {(notice || (clusterError && clusters.length > 0)) && (
           <div className="sql-notice" role="status">
             <span>{notice || clusterError}</span>
@@ -1065,7 +1820,41 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
           </div>
         )}
 
-        <div className="nb-cells">
+        {activeTab?.format === "script" ? (
+          <div className="script-work">
+            <div className="editor-pane script-editor-pane">
+              <ScriptEditor
+                ref={scriptEditor}
+                docKey={activeTab.path}
+                initial={activeTab.scriptContent}
+                onChange={updateScript}
+                onSelectionChange={setScriptHasSelection}
+                onRun={() => runScript(activeTab.path)}
+              />
+            </div>
+            <div className="results-pane script-out-pane" aria-live="polite">
+              {scriptRun ? (
+                <CellOutput
+                  run={scriptRun}
+                  onCancel={() => NotebookService.CancelCell(scriptRun.runId).catch(() => {})}
+                  onFixWithGenie={() => {
+                    setGenieOpen(true);
+                    setGenieQueue({
+                      id: crypto.randomUUID(),
+                      prompt: "Fix the error in this Python script and explain what caused it.",
+                    });
+                  }}
+                />
+              ) : (
+                <div className="empty">
+                  Run the script or a selection with {RUN_KEYS}. Saved as a plain <span className="mono">.py</span> file
+                  without Databricks notebook cell headers.
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="nb-cells">
           {activeTab ? (
             <>
               {activeTab.cells.map((cell, i) => {
@@ -1202,6 +1991,14 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
                             if (run.phase === "queued") stopNotebook(path);
                             else NotebookService.CancelCell(run.runId).catch(() => {});
                           }}
+                          onFixWithGenie={() => {
+                            setFocused((f) => ({ ...f, [path]: cell.id }));
+                            setGenieOpen(true);
+                            setGenieQueue({
+                              id: crypto.randomUUID(),
+                              prompt: `Fix the error in cell #${i + 1} and explain what caused it.`,
+                            });
+                          }}
                         />
                       )}
                     </div>
@@ -1228,9 +2025,13 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
             <div className="empty">
               {loaded ? (
                 <>
-                  No notebook is open.{" "}
+                  No notebook or script is open.{" "}
                   <button className="link" onClick={newTab}>
                     New notebook
+                  </button>
+                  {" · "}
+                  <button className="link" onClick={newScriptTab}>
+                    New Python script
                   </button>
                 </>
               ) : (
@@ -1238,8 +2039,38 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
               )}
             </div>
           )}
-        </div>
+          </div>
+        )}
       </section>
+
+      {genieOpen && (
+        <GeniePanel
+          surface="notebook"
+          profile={profile}
+          workspaceName={displayName(ws)}
+          isProd={ws.meta.prod}
+          docKey={activeTab?.path ?? ""}
+          fileName={activeTab?.name ?? ""}
+          contextBadges={genieBadges}
+          hasError={!!activeCellError}
+          hasSelection={activeTab?.format === "script" ? scriptHasSelection : false}
+          hasContent={
+            activeTab?.format === "script"
+              ? !!activeTab.scriptContent.trim()
+              : !!activeTab?.cells.some((c) => c.source.trim())
+          }
+          cellLang={activeTab?.format === "script" ? "python" : focusedLang}
+          queuedPrompt={genieQueue}
+          getContext={getGenieContext}
+          onFileUpdated={applyGenieFileUpdate}
+          onUndoFileEdit={undoGenieFileUpdate}
+          onInsertCode={insertGenieCell}
+          onReplaceCode={replaceGenieCell}
+          onReplaceNotebook={replaceGenieNotebook}
+          onClose={() => setGenieOpen(false)}
+          onWidthChange={setGenieWidth}
+        />
+      )}
 
       {ask?.kind === "prod-run" && (
         <ConfirmDialog
@@ -1248,10 +2079,11 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
           danger
           onClose={() => setAsk(null)}
           onConfirm={() => {
-            const { path, ids, compute: c } = ask;
+            const { path, ids, compute: c, scriptCode } = ask;
             setAsk(null);
             prodOk.current.add(`${path}\n${c.id}`);
-            checkSql(path, ids);
+            if (scriptCode !== undefined) executeScript(path, scriptCode);
+            else checkSql(path, ids);
           }}
         >
           <p>
@@ -1316,26 +2148,103 @@ export function NotebookView(props: { workspace: Workspace; visible: boolean; op
           kind={NOTEBOOKS}
           profile={profile}
           defaultName={ask.name}
-          note="The scratch copy is removed once it is saved. Cell outputs are not saved."
+          defaultFormat={ask.format}
+          note="The scratch copy is removed once it is published. Cell outputs are not saved."
           onClose={() => setAsk(null)}
-          onSave={async (folder, name) => {
+          onSave={async (folder, name, opts) => {
             const oldPath = ask.path;
             await saveNow(oldPath);
-            const t = await NotebookService.SaveNotebookToWorkspace(profile, oldPath, folder, name);
-            setAsk(null);
-            // Keep the cells (and so their outputs) and point the tab at the new copy.
-            setTabs((ts) =>
-              ts
-                .filter((x) => x.path !== t.file.path || x.path === oldPath)
-                .map((x) =>
-                  x.path === oldPath
-                    ? { ...x, path: t.file.path, name: t.file.name, saved: t.content, dirty: false, remote: t.remote ?? undefined }
-                    : x,
-                ),
+            const t = await NotebookService.SaveNotebookToWorkspace(
+              profile,
+              oldPath,
+              folder,
+              name,
+              opts.format,
+              opts.keepLocal,
             );
-            movePath(oldPath, t.file.path);
-            setNotice("");
+            setAsk(null);
+            const published = toTab(t);
+            if (opts.keepLocal) {
+              setTabs((ts) => (ts.some((x) => x.path === published.path) ? ts : [...ts, published]));
+              setActive(published.path);
+              setNotice(`Published a copy to ${published.remote?.path ?? folder}. Your local scratchpad was kept.`);
+            } else {
+              // Keep the cells (and so their outputs) when format didn't change, and point the tab at the new copy.
+              setTabs((ts) =>
+                ts
+                  .filter((x) => x.path !== published.path || x.path === oldPath)
+                  .map((x) =>
+                    x.path === oldPath
+                      ? {
+                          ...x,
+                          path: published.path,
+                          name: published.name,
+                          format: published.format,
+                          cells: published.format === x.format ? x.cells : published.cells,
+                          scriptContent: published.scriptContent,
+                          saved: published.saved,
+                          hash: published.hash,
+                          dirty: false,
+                          remote: published.remote,
+                        }
+                      : x,
+                  ),
+              );
+              movePath(oldPath, published.path);
+              setNotice("");
+            }
             setWsKey((n) => n + 1);
+            if (side === "scratch") loadFiles();
+          }}
+        />
+      )}
+      {ask?.kind === "convert-local" && (
+        <ConvertToLocalDialog
+          name={ask.name}
+          isNotebook={ask.isNotebook}
+          onClose={() => setAsk(null)}
+          onConvert={async (opts) => {
+            const oldPath = ask.path;
+            await saveNow(oldPath);
+            const t = await NotebookService.ConvertNotebookToLocalFile(
+              profile,
+              oldPath,
+              opts.stripNotebookHeader,
+              opts.keepCopy,
+            );
+            setAsk(null);
+            if (!t?.file?.path) return;
+            const converted = toTab(t);
+            if (opts.keepCopy) {
+              setTabs((ts) => (ts.some((x) => x.path === converted.path) ? ts : [...ts, converted]));
+              setActive(converted.path);
+              setNotice(`Copied to ${converted.path}. Your scratchpad was kept.`);
+            } else {
+              setTabs((ts) =>
+                ts
+                  .filter((x) => x.path !== converted.path || x.path === oldPath)
+                  .map((x) =>
+                    x.path === oldPath
+                      ? {
+                          ...x,
+                          path: converted.path,
+                          name: converted.name,
+                          format: converted.format,
+                          cells: converted.format === x.format ? x.cells : converted.cells,
+                          scriptContent: converted.scriptContent,
+                          saved: converted.saved,
+                          hash: converted.hash,
+                          tags: converted.tags,
+                          dirty: false,
+                          remote: undefined,
+                        }
+                      : x,
+                  ),
+              );
+              movePath(oldPath, converted.path);
+              setNotice(`Moved to ${converted.path}`);
+            }
+            loadTags();
             if (side === "scratch") loadFiles();
           }}
         />

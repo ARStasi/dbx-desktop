@@ -33,6 +33,9 @@ type Link struct {
 	Hash string `json:"hash"`
 	// Opened is when the file was last opened or saved, in Unix milliseconds.
 	Opened int64 `json:"opened"`
+	// Kind distinguishes workspace notebooks ("notebook" or "") from raw workspace
+	// files ("file") in a notebook mirror.
+	Kind string `json:"kind,omitempty"`
 }
 
 type index struct {
@@ -91,6 +94,42 @@ func JoinNotebookName(folder, name string) (string, error) {
 		return "", errors.New(`the notebook name cannot contain / or \`)
 	}
 	return CleanNotebookPath(path.Join(folder, name))
+}
+
+// CleanPyFilePath checks a workspace path for a plain .py workspace file.
+func CleanPyFilePath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if !strings.HasPrefix(p, "/") {
+		return "", errors.New("the workspace path must start with /")
+	}
+	p = path.Clean(p)
+	if p == "/" || strings.Contains(p, "\\") {
+		return "", fmt.Errorf("%s is not a valid workspace file path", p)
+	}
+	if !strings.EqualFold(path.Ext(p), NotebookExt) {
+		return "", errors.New("only .py files can be saved as Python workspace files")
+	}
+	return p, nil
+}
+
+// JoinPyFileName adds a Python script file name to a workspace folder, adding
+// .py when missing.
+func JoinPyFileName(folder, name string) (string, error) {
+	folder, err := CleanFolder(folder)
+	if err != nil {
+		return "", err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("enter a file name")
+	}
+	if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return "", errors.New(`the file name cannot contain / or \`)
+	}
+	if !strings.EqualFold(path.Ext(name), NotebookExt) {
+		name += NotebookExt
+	}
+	return CleanPyFilePath(path.Join(folder, name))
 }
 
 func (m *Mirror) clean(remotePath string) (string, error) {
@@ -152,6 +191,24 @@ func JoinName(folder, name string) (string, error) {
 
 // LocalPath is where the local copy of a workspace file lives.
 func (m *Mirror) LocalPath(remotePath string) (string, error) {
+	return m.LocalPathKind(remotePath, "")
+}
+
+// LocalPathKind is where the local copy of a workspace item lives. Raw .py
+// workspace files in a notebook mirror live under "raw/" so they never collide
+// with a Databricks notebook of the same base name under "files/".
+func (m *Mirror) LocalPathKind(remotePath, kind string) (string, error) {
+	if m.notebooks && kind == "file" {
+		p, err := CleanPyFilePath(remotePath)
+		if err != nil {
+			return "", err
+		}
+		parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+		for i, s := range parts {
+			parts[i] = safeSegment(s)
+		}
+		return filepath.Join(append([]string{m.root, "raw"}, parts...)...), nil
+	}
 	p, err := m.clean(remotePath)
 	if err != nil {
 		return "", err
@@ -253,7 +310,7 @@ func (m *Mirror) Lookup(localPath string) (Link, bool, error) {
 		return Link{}, false, err
 	}
 	for _, l := range ix.Files {
-		if p, err := m.LocalPath(l.RemotePath); err == nil && samePath(p, localPath) {
+		if p, err := m.LocalPathKind(l.RemotePath, l.Kind); err == nil && samePath(p, localPath) {
 			return l, true, nil
 		}
 	}

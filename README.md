@@ -72,6 +72,14 @@ Notebooks, for Python on all-purpose (data engineering) clusters or serverless c
 
 Serverless notebooks were tested end to end against the development workspace. Cluster notebooks were not: cells have only been tested against a simulated API, because the development workspace has no classic clusters. Before relying on it, check on a real cluster that `display()` returns tables, that plots come back, and how standard (shared) access mode behaves. See [notebook execution research](.wayfinder/research/notebook-execution.md).
 
+Genie Code CLI integration is built into both the SQL scratchpad and Notebooks:
+
+- Toggle the resizable **Genie** assistant drawer from the SQL or Notebook toolbar, or press `Cmd/Ctrl+I`
+- Runs the local [Genie Code CLI](https://github.com/databricks/genie-code-cli) (`genie exec --json` and `genie exec resume --json`) bound to the active workspace's `~/.databrickscfg` profile, with live streaming of tool calls, file edits, and responses
+- Two modes: **Edit** (`workspace-write`, default on non-production workspaces) lets Genie directly update the open `.sql` or `.py` file and live-reloads the editor or notebook cells with a one-click **Undo** bar; **Ask** (`read-only`, default on production workspaces) keeps files untouched and offers one-click **Insert**, **Replace**, **Add cell**, **Replace cell**, **Replace notebook**, and **New tab** buttons on every code block
+- Failed SQL runs and failed notebook cells include a **Fix with Genie** button that attaches the query/cell and traceback automatically
+- Detects `genie` and checks the Databricks CLI (`>= 1.0.0`) prerequisite, showing OS-specific install commands and a `genie doctor` health check if missing or misconfigured
+
 Access-aware features are built:
 
 - Each workspace is checked for what the signed-in user can actually do: who they are and their groups, whether Unity Catalog is enabled, how many SQL warehouses they can see, and which system tables they can query. The check uses metadata only (no warehouse is started), is reused for 15 minutes, and reruns after signing in again or from **Check again**
@@ -149,6 +157,7 @@ DATABRICKS_CONFIG_FILE=/tmp/test.databrickscfg DBX_DESKTOP_CONFIG_DIR=/tmp/dbx-d
 | `notebookservice.go` | The service behind notebooks: files, clusters, running cells, workspace notebooks |
 | `internal/nbexec` | Runs Python on a cluster through the Command Execution API and keeps one session per notebook |
 | `serverless.go`, `internal/pykernel` | Serverless notebooks: the local Python environments and one Databricks Connect process per notebook |
+| `genieservice.go`, `internal/geniecli` | Genie Code CLI detection, streaming `genie exec --json` runner, and prompt/context wiring for SQL and notebooks |
 | `frontend/src` | React UI |
 | `frontend/bindings` | Generated TypeScript bindings; do not edit |
 

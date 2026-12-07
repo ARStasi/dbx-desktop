@@ -145,6 +145,29 @@ func DefaultPath() (string, error) {
 // New returns a store backed by the file at path.
 func New(path string) *Store { return &Store{path: path} }
 
+// Dir returns the folder that holds settings.json.
+func (s *Store) Dir() string { return filepath.Dir(s.path) }
+
+// QueriesDir returns the configured root folder for scratchpads, or "" when the default applies.
+func (s *Store) QueriesDir() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	return d.QueriesDir, err
+}
+
+// SetQueriesDir stores a custom scratchpad root folder, or clears it when dir is empty.
+func (s *Store) SetQueriesDir(dir string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	d.QueriesDir = dir
+	return s.write(d)
+}
+
 func (s *Store) read() (data, error) {
 	d := data{
 		Workspaces: map[string]WorkspaceMeta{},

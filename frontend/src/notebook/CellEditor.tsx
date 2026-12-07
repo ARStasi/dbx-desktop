@@ -11,6 +11,8 @@ import { languageOf, type CellLanguage } from "./command";
 
 export interface CellEditorHandle {
   focus(where?: "start" | "end"): void;
+  /** Inserts text at the current selection (or cursor) and focuses the editor. */
+  insert(text: string): void;
   /** Replaces the text without reporting it as an edit. */
   replace(text: string): void;
 }
@@ -132,6 +134,12 @@ export const CellEditor = forwardRef<
         const pos = where === "start" ? 0 : v.state.doc.length;
         v.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
       }
+      v.focus();
+    },
+    insert(text) {
+      const v = view.current;
+      if (!v) return;
+      v.dispatch(v.state.replaceSelection(text));
       v.focus();
     },
     replace(text) {

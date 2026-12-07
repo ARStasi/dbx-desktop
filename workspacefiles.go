@@ -23,7 +23,7 @@ import (
 // The workspace accepts larger files, but the scratchpad edits SQL text.
 const maxRemoteBytes = 5 << 20
 
-// RemoteFile describes the workspace file behind a query tab.
+// RemoteFile describes the workspace file behind a query or notebook tab.
 type RemoteFile struct {
 	Path string `json:"path"`
 	// ModifiedAt is when the workspace file last changed, as far as the app
@@ -31,15 +31,20 @@ type RemoteFile struct {
 	ModifiedAt int64 `json:"modifiedAt"`
 	// Unsaved is true when the local copy has edits not saved to the workspace.
 	Unsaved bool `json:"unsaved"`
+	// Kind is "file" for a raw workspace file (such as .py or .sql) or "notebook"
+	// for a Databricks notebook.
+	Kind string `json:"kind,omitempty"`
 }
 
 // WorkspaceItem is an entry in a workspace folder.
 type WorkspaceItem struct {
 	Path string `json:"path"`
 	Name string `json:"name"`
-	// Kind is folder, repo (a Git folder) or file. Only .sql files are listed.
+	// Kind is folder, repo (a Git folder) or file.
 	Kind     string `json:"kind"`
 	Modified int64  `json:"modified"`
+	// Format distinguishes "notebook" from "script" for Python items.
+	Format string `json:"format,omitempty"`
 }
 
 // RecentWorkspaceFile is a workspace file opened or saved from this computer.
@@ -286,11 +291,41 @@ func (s *SQLService) storeCopy(profile, remotePath, content string, modifiedAt i
 	return tab, nil
 }
 
+// CreateWorkspaceFolder creates a new subfolder inside folder in Databricks.
+func (s *SQLService) CreateWorkspaceFolder(profile, folder, name string) (string, error) {
+	return createRemoteFolder(s.pool, profile, folder, name)
+}
+
+func createRemoteFolder(pool *clientPool, profile, folder, name string) (string, error) {
+	folder, err := wsfiles.CleanFolder(folder)
+	if err != nil {
+		return "", err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("enter a folder name")
+	}
+	if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return "", errors.New(`the folder name cannot contain / or \`)
+	}
+	target := path.Join(folder, name)
+	c, err := pool.get(profile)
+	if err != nil {
+		return "", remoteErr(err)
+	}
+	ctx, cancel := withTimeout()
+	defer cancel()
+	if err := c.workspace.Mkdirs(ctx, workspace.Mkdirs{Path: target}); err != nil {
+		return "", remoteErr(err)
+	}
+	return target, nil
+}
+
 // SaveToWorkspace uploads a local query file to a workspace path, replacing
-// any file there, and returns the tab for its new local copy. When the file
-// came from the scratchpad folder it is removed, since the workspace now
-// holds it. Callers confirm replacing an existing file first.
-func (s *SQLService) SaveToWorkspace(profile, localPath, folder, name string) (QueryTab, error) {
+// any file there, and returns the tab for its new local copy. When keepLocal is
+// false and the file came from the scratchpad folder it is removed, since the
+// workspace now holds it. Callers confirm replacing an existing file first.
+func (s *SQLService) SaveToWorkspace(profile, localPath, folder, name string, keepLocal bool) (QueryTab, error) {
 	remotePath, err := wsfiles.JoinName(folder, name)
 	if err != nil {
 		return QueryTab{}, err
@@ -320,8 +355,13 @@ func (s *SQLService) SaveToWorkspace(profile, localPath, folder, name string) (Q
 	if err != nil {
 		return QueryTab{}, err
 	}
-	if scratch, err := s.dir(profile); err == nil && wsfiles.Within(scratch, localPath) && filepath.Clean(localPath) != filepath.Clean(tab.File.Path) {
-		_ = os.Remove(localPath)
+	if !keepLocal {
+		if scratch, err := s.dir(profile); err == nil && wsfiles.Within(scratch, localPath) && filepath.Clean(localPath) != filepath.Clean(tab.File.Path) {
+			_ = os.Remove(localPath)
+			if s.meta != nil {
+				_ = s.meta.Delete(profile, localPath)
+			}
+		}
 	}
 	return tab, nil
 }

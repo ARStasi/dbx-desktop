@@ -151,9 +151,14 @@ func (s *NotebookService) runServerless(profile, notebookPath, code, runID strin
 	out, info, err := s.kernels.Run(ctx, key, profile, start, code)
 	if err != nil {
 		if ctx.Err() != nil {
-			return CellRun{Output: cancelledOutput(), Started: info.Started, Lost: info.Lost}
+			res := cancelledOutput()
+			s.recordHistory(profile, ServerlessID, "Serverless", notebookPath, "python", code, res)
+			return CellRun{Output: res, Started: info.Started, Lost: info.Lost}
 		}
-		return CellRun{Output: failedServerlessOutput(err), Started: info.Started, Lost: info.Lost}
+		res := failedServerlessOutput(err)
+		s.recordHistory(profile, ServerlessID, "Serverless", notebookPath, "python", code, res)
+		return CellRun{Output: res, Started: info.Started, Lost: info.Lost}
 	}
+	s.recordHistory(profile, ServerlessID, "Serverless", notebookPath, "python", code, out)
 	return CellRun{Output: out, Started: info.Started, Lost: info.Lost}
 }

@@ -4,20 +4,25 @@ import { DesktopService, SQLService, type Completion, type QueryTab, type Remote
 import type { File as QueryFile, HistoryEntry } from "../../bindings/dbx-desktop/internal/queries/models";
 import type { Result } from "../../bindings/dbx-desktop/internal/sqlexec/models";
 import { ConfirmDialog } from "../dialogs";
+import { GenieIcon, GeniePanel, type GenieContextBadge, type GenieRunContext } from "../genie/GeniePanel";
+import type { GenieMode } from "../genie/model";
 import { displayName, errorText, relativeTime, shortHost, stateLabel } from "../lib";
 import { classify, needsConfirm, type Risk } from "../sqlsplit";
 import { CatalogTree } from "./CatalogTree";
 import { toCSV } from "./csv";
 import { Editor, type EditorHandle } from "./Editor";
+import { HistoryPanel } from "./HistoryPanel";
 import { ResultsGrid } from "./ResultsGrid";
-import { PlaceBanner, ScratchPanel } from "./ScratchFiles";
-import { ConflictDialog, SaveToWorkspaceDialog, WorkspacePanel, WsIcon } from "./WorkspaceFiles";
+import { PlaceBanner, ScratchPanel, TagBar } from "./ScratchFiles";
+import { ConflictDialog, ConvertToLocalDialog, SaveToWorkspaceDialog, WorkspacePanel, WsIcon } from "./WorkspaceFiles";
 import { suggestedName } from "./wspath";
 
 interface Tab {
   path: string;
   name: string;
   content: string;
+  hash: string;
+  tags: string[];
   /** True while the editor holds changes not yet written to the file. */
   dirty: boolean;
   /** Set when the file is the local copy of a workspace file. */
@@ -25,7 +30,15 @@ interface Tab {
 }
 
 function toTab(t: QueryTab): Tab {
-  return { path: t.file.path, name: t.file.name, content: t.content, dirty: false, remote: t.remote ?? undefined };
+  return {
+    path: t.file.path,
+    name: t.file.name,
+    content: t.content,
+    hash: t.hash ?? "",
+    tags: t.tags ?? t.file.tags ?? [],
+    dirty: false,
+    remote: t.remote ?? undefined,
+  };
 }
 
 interface Run {
@@ -49,6 +62,7 @@ type Ask =
   | { kind: "start"; wh: Warehouse }
   | { kind: "stop"; wh: Warehouse }
   | { kind: "save"; path: string; name: string }
+  | { kind: "convert-local"; path: string; name: string }
   | { kind: "conflict"; path: string; missing: boolean }
   | { kind: "revert"; path: string }
   | { kind: "delete"; paths: string[] }
@@ -60,6 +74,7 @@ const isMac = navigator.userAgent.includes("Mac");
 const RUN_KEYS = isMac ? "⌘ Return" : "Ctrl+Enter";
 const FORMAT_KEYS = isMac ? "⇧⌥F" : "Shift+Alt+F";
 const SAVE_KEYS = isMac ? "⌘S" : "Ctrl+S";
+const GENIE_KEYS = isMac ? "⌘I" : "Ctrl+I";
 
 function seconds(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
@@ -77,8 +92,11 @@ function Elapsed(props: { since: number }) {
 export function SqlView(props: {
   workspace: Workspace;
   visible: boolean;
+  authEpoch?: number;
+  includeVolumes?: boolean;
   openRequest?: Completion | null;
   draftQuery?: { id: string; sql: string } | null;
+  onOpenVolume?: (path: string) => void;
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
@@ -94,15 +112,26 @@ export function SqlView(props: {
   const [warehouseId, setWarehouseId] = useState("");
   const [warehouseError, setWarehouseError] = useState("");
   const [side, setSide] = useState<Side>("catalog");
+  const [sideWidth, setSideWidth] = useState(264);
+  const [sideResizing, setSideResizing] = useState(false);
+  const sideRef = useRef<HTMLElement>(null);
   const [files, setFiles] = useState<QueryFile[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [allTags, setAllTags] = useState<string[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [ask, setAsk] = useState<Ask>(null);
   const [notice, setNotice] = useState("");
+  const [externalChange, setExternalChange] = useState<{ path: string; content: string; hash: string } | null>(null);
   const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);
   /** Paths of tabs being uploaded to the workspace. */
   const [pushing, setPushing] = useState<string[]>([]);
   /** Bumped after each workspace save so the Workspace panel refreshes. */
   const [wsKey, setWsKey] = useState(0);
+  const [genieOpen, setGenieOpen] = useState(false);
+  const [genieWidth, setGenieWidth] = useState(390);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [genieQueue, setGenieQueue] = useState<{ id: string; prompt: string; mode?: GenieMode } | null>(null);
 
   const editor = useRef<EditorHandle>(null);
   const tabsRef = useRef(tabs);
@@ -135,11 +164,20 @@ export function SqlView(props: {
       .catch(() => {});
   }, [profile]);
 
-  const loadFiles = useCallback(() => {
-    SQLService.ListQueryFiles(profile)
-      .then((f) => setFiles(f ?? []))
+  const loadTags = useCallback(() => {
+    SQLService.AllQueryTags(profile)
+      .then((t) => setAllTags(t ?? []))
       .catch(() => {});
   }, [profile]);
+
+  const loadFiles = useCallback(
+    (q = searchQuery, tags = selectedTags) => {
+      SQLService.SearchQueryFiles(profile, q, tags)
+        .then((f) => setFiles(f ?? []))
+        .catch(() => {});
+    },
+    [profile, searchQuery, selectedTags],
+  );
 
   useEffect(() => {
     let live = true;
@@ -151,7 +189,7 @@ export function SqlView(props: {
         if (open.length === 0) {
           const t = await SQLService.NewQueryFile(profile);
           if (!live) return;
-          open = [{ path: t.file.path, name: t.file.name, content: "", dirty: false }];
+          open = [toTab(t)];
         }
         setDir(st.dir);
         setHasTrash(st.trash);
@@ -168,10 +206,11 @@ export function SqlView(props: {
       }
     })();
     loadHistory();
+    loadTags();
     return () => {
       live = false;
     };
-  }, [profile, loadWarehouses, loadHistory]);
+  }, [profile, loadWarehouses, loadHistory, loadTags]);
 
   useEffect(() => {
     if (!props.visible) return;
@@ -187,8 +226,43 @@ export function SqlView(props: {
   }, [loaded, profile, warehouseId, tabPaths, active]);
 
   useEffect(() => {
-    if (side === "scratch") loadFiles();
-  }, [side, tabPaths, loadFiles]);
+    if (side !== "scratch") return;
+    const t = setTimeout(() => {
+      loadFiles(searchQuery, selectedTags);
+      loadTags();
+    }, searchQuery ? 120 : 0);
+    return () => clearTimeout(t);
+  }, [side, tabPaths, searchQuery, selectedTags, loadFiles, loadTags]);
+
+  // Detect external edits on disk when the window regains focus.
+  useEffect(() => {
+    if (!props.visible || !active) return;
+    const check = async () => {
+      const tab = tabsRef.current.find((t) => t.path === active);
+      if (!tab || !tab.hash || tab.remote) return;
+      try {
+        const st = await SQLService.CheckFileChanged(tab.path, tab.hash);
+        if (!st.changed || st.missing) return;
+        const latest = tabsRef.current.find((t) => t.path === tab.path);
+        if (!latest) return;
+        const nextContent = st.content ?? "";
+        const nextHash = st.hash ?? "";
+        if (!latest.dirty) {
+          editor.current?.replace(latest.path, nextContent);
+          setTabs((ts) =>
+            ts.map((t) => (t.path === latest.path ? { ...t, content: nextContent, hash: nextHash, dirty: false } : t)),
+          );
+          setNotice(`Reloaded ${latest.name} after an external change on disk.`);
+        } else {
+          setExternalChange({ path: latest.path, content: nextContent, hash: nextHash });
+        }
+      } catch {
+        // Ignore transient stat/read errors on focus.
+      }
+    };
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [props.visible, active]);
 
   // ---------- Saving ----------
 
@@ -203,7 +277,11 @@ export function SqlView(props: {
     const content = tab.content;
     try {
       await SQLService.WriteQueryFile(path, content);
-      setTabs((ts) => ts.map((t) => (t.path === path && t.content === content ? { ...t, dirty: false } : t)));
+      const st = await SQLService.CheckFileChanged(path, "").catch(() => null);
+      const nextHash = st?.hash ?? tab.hash;
+      setTabs((ts) =>
+        ts.map((t) => (t.path === path && t.content === content ? { ...t, dirty: false, hash: nextHash } : t)),
+      );
     } catch (e) {
       setNotice(`Could not save ${tab.name}: ${errorText(e)}`);
     }
@@ -242,23 +320,22 @@ export function SqlView(props: {
 
   // ---------- Tabs ----------
 
-  const openPath = useCallback(async (path: string) => {
-    if (tabsRef.current.some((t) => t.path === path)) {
-      setActive(path);
-      return;
-    }
-    try {
-      const t = await SQLService.OpenQueryFile(path);
-      setTabs((ts) =>
-        ts.some((x) => x.path === t.file.path)
-          ? ts
-          : [...ts, { path: t.file.path, name: t.file.name, content: t.content, dirty: false }],
-      );
-      setActive(t.file.path);
-    } catch (e) {
-      setNotice(errorText(e));
-    }
-  }, []);
+  const openPath = useCallback(
+    async (path: string) => {
+      if (tabsRef.current.some((t) => t.path === path)) {
+        setActive(path);
+        return;
+      }
+      try {
+        const t = toTab(await SQLService.OpenQueryFileWithMeta(profile, path));
+        setTabs((ts) => (ts.some((x) => x.path === t.path) ? ts : [...ts, t]));
+        setActive(t.path);
+      } catch (e) {
+        setNotice(errorText(e));
+      }
+    },
+    [profile],
+  );
 
   useEffect(() => {
     if (loaded && props.openRequest) openPath(props.openRequest.path);
@@ -273,8 +350,9 @@ export function SqlView(props: {
       try {
         const t = await SQLService.NewQueryFile(profile);
         await SQLService.WriteQueryFile(t.file.path, sqlText);
-        setTabs((ts) => [...ts, { path: t.file.path, name: t.file.name, content: sqlText, dirty: false }]);
-        setActive(t.file.path);
+        const opened = toTab(await SQLService.OpenQueryFileWithMeta(profile, t.file.path));
+        setTabs((ts) => [...ts, opened]);
+        setActive(opened.path);
       } catch (e) {
         setNotice(errorText(e));
       }
@@ -283,9 +361,9 @@ export function SqlView(props: {
 
   const newTab = async () => {
     try {
-      const t = await SQLService.NewQueryFile(profile);
-      setTabs((ts) => [...ts, { path: t.file.path, name: t.file.name, content: "", dirty: false }]);
-      setActive(t.file.path);
+      const t = toTab(await SQLService.NewQueryFile(profile));
+      setTabs((ts) => [...ts, t]);
+      setActive(t.path);
     } catch (e) {
       setNotice(errorText(e));
     }
@@ -319,7 +397,7 @@ export function SqlView(props: {
     setTabs((ts) =>
       ts
         .filter((x) => x.path !== t.path || x.path === oldPath)
-        .map((x) => (x.path === oldPath ? { ...x, path: t.path, name: t.name, remote: t.remote } : x)),
+        .map((x) => (x.path === oldPath ? { ...x, path: t.path, name: t.name, hash: t.hash, tags: t.tags, remote: t.remote } : x)),
     );
     setRuns((rs) => {
       if (!rs[oldPath] || oldPath === t.path) return rs;
@@ -371,7 +449,7 @@ export function SqlView(props: {
     try {
       const t = toTab(await SQLService.ReloadFromWorkspace(profile, path));
       editor.current?.replace(path, t.content);
-      setTabs((ts) => ts.map((x) => (x.path === path ? { ...x, content: t.content, dirty: false, remote: t.remote } : x)));
+      setTabs((ts) => ts.map((x) => (x.path === path ? { ...x, content: t.content, hash: t.hash, dirty: false, remote: t.remote } : x)));
       setNotice("");
       setWsKey((n) => n + 1);
     } catch (e) {
@@ -416,10 +494,28 @@ export function SqlView(props: {
   useEffect(() => {
     if (!props.visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "s" || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
-      e.preventDefault();
-      if (document.querySelector("dialog[open]") || !active) return;
-      saveRef.current(active);
+      if (e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (document.querySelector("dialog[open]") || !active) return;
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        const tab = tabsRef.current.find((t) => t.path === active);
+        if (tab && !tab.remote) {
+          e.preventDefault();
+          setRenaming({ path: tab.path, value: tab.name });
+        }
+        return;
+      }
+      if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") {
+        e.preventDefault();
+        if (document.querySelector("dialog[open]") || !active) return;
+        saveRef.current(active);
+      } else if (k === "i") {
+        e.preventDefault();
+        if (document.querySelector("dialog[open]")) return;
+        setGenieOpen((o) => !o);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -443,12 +539,37 @@ export function SqlView(props: {
         `${closing.name} has edits that are not saved to the workspace. They are kept on this computer and come back when you open it again.`,
       );
     }
-    if (closing?.remote) setWsKey((n) => n + 1);
+    if (closing?.remote) {
+      setWsKey((n) => n + 1);
+    } else if (closing && !closing.content.trim()) {
+      // Remove untouched empty Untitled-N.sql drafts so they don't clutter the scratch folder.
+      const pruned = await SQLService.PruneEmptyUntitled(profile, path).catch(() => false);
+      if (pruned && side === "scratch") loadFiles();
+    }
     const idx = list.findIndex((t) => t.path === path);
     const rest = list.filter((t) => t.path !== path);
     setTabs(rest);
     editor.current?.forget(path);
+    if (externalChange?.path === path) setExternalChange(null);
     if (active === path) setActive((rest[idx] ?? rest[idx - 1])?.path ?? "");
+  };
+
+  const renameFile = async (path: string, newName: string) => {
+    await saveNow(path);
+    try {
+      const f = await SQLService.RenameQueryFile(profile, path, newName);
+      editor.current?.rename(path, f.path);
+      setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, path: f.path, name: f.name, tags: f.tags ?? t.tags } : t)));
+      setRuns((rs) => {
+        if (!rs[path]) return rs;
+        const { [path]: moved, ...others } = rs;
+        return { ...others, [f.path]: moved };
+      });
+      if (active === path) setActive(f.path);
+      if (side === "scratch") loadFiles();
+    } catch (e) {
+      setNotice(errorText(e));
+    }
   };
 
   const commitRename = async () => {
@@ -457,17 +578,15 @@ export function SqlView(props: {
     setRenaming(null);
     const tab = tabsRef.current.find((t) => t.path === path);
     if (!tab || !value.trim() || value.trim() === tab.name) return;
-    await saveNow(path);
+    await renameFile(path, value);
+  };
+
+  const updateTags = async (path: string, nextTags: string[]) => {
     try {
-      const f = await SQLService.RenameQueryFile(path, value);
-      editor.current?.rename(path, f.path);
-      setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, path: f.path, name: f.name } : t)));
-      setRuns((rs) => {
-        if (!rs[path]) return rs;
-        const { [path]: moved, ...others } = rs;
-        return { ...others, [f.path]: moved };
-      });
-      if (active === path) setActive(f.path);
+      const saved = (await SQLService.SetQueryTags(profile, path, nextTags)) ?? [];
+      setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, tags: saved } : t)));
+      loadTags();
+      if (side === "scratch") loadFiles();
     } catch (e) {
       setNotice(errorText(e));
     }
@@ -496,9 +615,18 @@ export function SqlView(props: {
     await saveNow(path);
     const runId = crypto.randomUUID();
     setRuns((rs) => ({ ...rs, [path]: { runId, statement, startedAt: Date.now() } }));
+    const currentTab = tabsRef.current.find((t) => t.path === path);
     let result: Result;
     try {
-      result = await SQLService.RunQuery(profile, warehouseId, statement, runId);
+      result = await SQLService.RunQueryInFile(
+        profile,
+        warehouseId,
+        warehouse?.name ?? "",
+        path,
+        currentTab?.name ?? "",
+        statement,
+        runId,
+      );
     } catch (e) {
       result = { statementId: "", status: "FAILED", columns: [], rows: [], truncated: false, error: errorText(e), durationMs: 0 };
     }
@@ -583,10 +711,110 @@ export function SqlView(props: {
   const rowCount = result?.rows?.length ?? 0;
   const canStart = warehouse && (warehouse.state === "STOPPED" || warehouse.state === "STOPPING");
   const canStop = warehouse && (warehouse.state === "RUNNING" || warehouse.state === "STARTING");
+  const lastError = result?.status === "FAILED" ? result.error : "";
+
+  const getGenieContext = useCallback(
+    async (mode: GenieMode): Promise<GenieRunContext> => {
+      const tab = tabsRef.current.find((t) => t.path === active);
+      if (tab && mode === "edit") {
+        await saveNow(tab.path);
+      }
+      const latest = tabsRef.current.find((t) => t.path === active);
+      const currentRun = active ? runsRef.current[active] : undefined;
+      return {
+        filePath: latest?.path ?? "",
+        fileName: latest?.name ?? "",
+        selection: editor.current?.selection() ?? "",
+        activeContent: latest?.content ?? "",
+        warehouseName: warehouse?.name ?? "",
+        lastError: currentRun?.result?.status === "FAILED" ? currentRun.result.error : "",
+      };
+    },
+    [active, saveNow, warehouse?.name],
+  );
+
+  const applyGenieFileUpdate = useCallback((filePath: string, newContent: string) => {
+    const timer = timers.current.get(filePath);
+    if (timer) {
+      clearTimeout(timer);
+      timers.current.delete(filePath);
+    }
+    editor.current?.replace(filePath, newContent);
+    setTabs((ts) =>
+      ts.map((t) =>
+        t.path === filePath
+          ? { ...t, content: newContent, dirty: false, remote: t.remote && { ...t.remote, unsaved: true } }
+          : t,
+      ),
+    );
+  }, []);
+
+  const undoGenieFileUpdate = useCallback(
+    async (filePath: string, previousContent: string) => {
+      try {
+        await SQLService.WriteQueryFile(filePath, previousContent);
+        applyGenieFileUpdate(filePath, previousContent);
+      } catch (e) {
+        setNotice(`Could not undo Genie change: ${errorText(e)}`);
+      }
+    },
+    [applyGenieFileUpdate],
+  );
+
+  const openNewTabWithSQL = useCallback(
+    async (sqlText: string) => {
+      try {
+        const t = await SQLService.NewQueryFile(profile);
+        await SQLService.WriteQueryFile(t.file.path, sqlText);
+        const opened = toTab(await SQLService.OpenQueryFileWithMeta(profile, t.file.path));
+        setTabs((ts) => [...ts, opened]);
+        setActive(opened.path);
+      } catch (e) {
+        setNotice(errorText(e));
+      }
+    },
+    [profile],
+  );
+
+  const genieBadges: GenieContextBadge[] = [];
+  if (activeTab) genieBadges.push({ label: activeTab.name, title: activeTab.path });
+  if (warehouse) genieBadges.push({ label: warehouse.name });
+  if (hasSelection) genieBadges.push({ label: "Selection active" });
+  if (lastError) genieBadges.push({ label: "Last error attached", tone: "err" });
+
+  const startSideResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const left = sideRef.current?.getBoundingClientRect().left ?? 0;
+    setSideResizing(true);
+    const onMove = (ev: MouseEvent) => {
+      setSideWidth(Math.max(220, Math.min(460, ev.clientX - left)));
+    };
+    const onUp = () => {
+      setSideResizing(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   return (
-    <div className="sql" data-file-drop-target>
-      <aside className="side" aria-label="Browser">
+    <div
+      className={`sql${genieOpen ? " with-genie" : ""}`}
+      style={
+        {
+          ["--side-width" as string]: `${sideWidth}px`,
+          ...(genieOpen ? { ["--genie-width" as string]: `${genieWidth}px` } : {}),
+        } as React.CSSProperties
+      }
+      data-file-drop-target
+    >
+      <aside className="side" ref={sideRef} aria-label="Browser">
+        <div
+          className={`side-resizer${sideResizing ? " active" : ""}`}
+          onMouseDown={startSideResize}
+          title="Drag to resize sidebar"
+        />
         <div className="side-tabs" role="tablist">
           {(Object.keys(SIDE_LABELS) as Side[]).map((s) => (
             <button key={s} role="tab" aria-selected={side === s} onClick={() => setSide(s)}>
@@ -594,7 +822,14 @@ export function SqlView(props: {
             </button>
           ))}
         </div>
-        {side === "catalog" && <CatalogTree profile={profile} onInsert={(t) => editor.current?.insert(t)} />}
+        <CatalogTree
+          profile={profile}
+          authEpoch={props.authEpoch}
+          includeVolumes={props.includeVolumes}
+          hidden={side !== "catalog"}
+          onInsert={(t) => editor.current?.insert(t)}
+          onOpenVolume={props.onOpenVolume}
+        />
         {side === "workspace" && (
           <>
             <PlaceBanner kind="workspace" title="Workspace" detail={shortHost(ws.profile.host)}>
@@ -605,8 +840,14 @@ export function SqlView(props: {
         )}
         {side === "scratch" && (
           <>
-            <PlaceBanner kind="scratch" title="Scratch" detail={dir} detailTitle={dir}>
-              Local drafts on this computer, saved as you type. Not in Databricks until you save one to the workspace.
+            <PlaceBanner
+              kind="scratch"
+              title="Scratch"
+              detail={dir}
+              detailTitle={dir}
+              onReveal={dir ? () => DesktopService.RevealPath(dir).catch((e) => setNotice(errorText(e))) : undefined}
+            >
+              Local drafts on this computer, saved as you type. Not in Databricks until you publish one to the workspace.
             </PlaceBanner>
             <div className="side-body">
               <ScratchPanel
@@ -614,6 +855,17 @@ export function SqlView(props: {
                 current={activeTab && !activeTab.remote ? activeTab.path : undefined}
                 onOpen={openPath}
                 onDelete={(paths) => paths.length && setAsk({ kind: "delete", paths })}
+                onRename={renameFile}
+                onReveal={(p) => DesktopService.RevealPath(p).catch((e) => setNotice(errorText(e)))}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                allTags={allTags}
+                activeTags={selectedTags}
+                onToggleTag={(t) =>
+                  setSelectedTags((xs) => (xs.includes(t) ? xs.filter((x) => x !== t) : [...xs, t]))
+                }
+                onClearTags={() => setSelectedTags([])}
+                ext=".sql"
               />
               <div className="scratch-foot">
                 <button className="link" onClick={pickFile}>
@@ -624,31 +876,13 @@ export function SqlView(props: {
           </>
         )}
         {side === "history" && (
-          <div className="side-body">
-            <div className="side-tools">
-              <span className="muted">Click an entry to insert it.</span>
-            </div>
-            {history.length === 0 ? (
-              <div className="tree-note">Nothing has been run in this workspace yet.</div>
-            ) : (
-              <ul className="side-list history">
-                {history.map((h, i) => (
-                  <li key={`${h.time}-${i}`}>
-                    <button onClick={() => editor.current?.insert(h.statement)} title={h.statement}>
-                      <span className="mono stmt">{h.statement}</span>
-                      <span className="tree-hint">
-                        <span className={h.status === "SUCCEEDED" ? "ok-text" : "bad-text"}>
-                          {stateLabel(h.status)}
-                        </span>
-                        {h.status === "SUCCEEDED" ? ` · ${h.rowCount.toLocaleString()} rows` : ""} ·{" "}
-                        {relativeTime(h.time)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          <HistoryPanel
+            entries={history}
+            currentFilePath={activeTab?.path}
+            onInsert={(stmt) => editor.current?.insert(stmt)}
+            onOpenNewTab={openNewTabWithSQL}
+            onOpenFile={openPath}
+          />
         )}
       </aside>
 
@@ -758,14 +992,24 @@ export function SqlView(props: {
               </span>
             </>
           ) : (
-            <button
-              className="btn"
-              onClick={() => activeTab && saveToWorkspace(activeTab.path)}
-              disabled={!activeTab}
-              title="Keep this query as a file in the Databricks workspace"
-            >
-              Save to workspace… <span className="keys">{SAVE_KEYS}</span>
-            </button>
+            <>
+              <button
+                className="btn"
+                onClick={() => activeTab && saveToWorkspace(activeTab.path)}
+                disabled={!activeTab}
+                title="Publish this scratchpad as a file in the Databricks workspace"
+              >
+                Publish… <span className="keys">{SAVE_KEYS}</span>
+              </button>
+              <button
+                className="btn"
+                onClick={() => activeTab && setAsk({ kind: "convert-local", path: activeTab.path, name: activeTab.name })}
+                disabled={!activeTab}
+                title="Save or move this scratchpad into a permanent local project folder"
+              >
+                To project…
+              </button>
+            </>
           )}
           <span className="toolbar-gap" />
           <label className="muted" htmlFor="wh-select">
@@ -803,7 +1047,53 @@ export function SqlView(props: {
               Stop
             </button>
           )}
+          <button
+            className="btn genie-toggle"
+            aria-pressed={genieOpen}
+            onClick={() => setGenieOpen((o) => !o)}
+            title={`Toggle Genie Code CLI assistant (${GENIE_KEYS})`}
+          >
+            <GenieIcon className="genie-spark" /> Genie <span className="keys">{GENIE_KEYS}</span>
+          </button>
         </div>
+
+        {activeTab && !activeTab.remote && (
+          <TagBar
+            tags={activeTab.tags}
+            allTags={allTags}
+            onChange={(next) => updateTags(activeTab.path, next)}
+          />
+        )}
+
+        {externalChange && externalChange.path === activeTab?.path && (
+          <div className="sql-notice" role="status">
+            <span>{activeTab.name} was modified on disk outside dbx-desktop.</span>
+            <span className="row">
+              <button
+                className="link"
+                onClick={() => {
+                  const ext = externalChange;
+                  editor.current?.replace(ext.path, ext.content);
+                  setTabs((ts) =>
+                    ts.map((t) => (t.path === ext.path ? { ...t, content: ext.content, hash: ext.hash, dirty: false } : t)),
+                  );
+                  setExternalChange(null);
+                }}
+              >
+                Reload from disk
+              </button>
+              <button
+                className="link"
+                onClick={() => {
+                  setExternalChange(null);
+                  saveNow(activeTab.path);
+                }}
+              >
+                Keep mine
+              </button>
+            </span>
+          </div>
+        )}
 
         {(notice || warehouseError) && (
           <div className="sql-notice" role="status">
@@ -823,6 +1113,7 @@ export function SqlView(props: {
               docKey={activeTab.path}
               initial={activeTab.content}
               onChange={onChange}
+              onSelectionChange={setHasSelection}
               onRun={runQuery}
               onFormat={formatQuery}
             />
@@ -859,7 +1150,21 @@ export function SqlView(props: {
           )}
           {result?.status === "FAILED" && (
             <div className="result-error" role="alert">
-              <strong>The statement failed</strong>
+              <div className="result-error-head">
+                <strong>The statement failed</strong>
+                <button
+                  className="btn small"
+                  onClick={() => {
+                    setGenieOpen(true);
+                    setGenieQueue({
+                      id: crypto.randomUUID(),
+                      prompt: "Fix the SQL error from the most recent run and explain what caused it.",
+                    });
+                  }}
+                >
+                  Fix with Genie
+                </button>
+              </div>
               <pre>{result.error}</pre>
             </div>
           )}
@@ -896,6 +1201,30 @@ export function SqlView(props: {
           )}
         </div>
       </section>
+
+      {genieOpen && (
+        <GeniePanel
+          surface="sql"
+          profile={profile}
+          workspaceName={displayName(ws)}
+          isProd={ws.meta.prod}
+          docKey={activeTab?.path ?? ""}
+          fileName={activeTab?.name ?? ""}
+          contextBadges={genieBadges}
+          hasError={!!lastError}
+          hasSelection={hasSelection}
+          hasContent={!!activeTab?.content.trim()}
+          queuedPrompt={genieQueue}
+          getContext={getGenieContext}
+          onFileUpdated={applyGenieFileUpdate}
+          onUndoFileEdit={undoGenieFileUpdate}
+          onInsertCode={(_lang, code) => editor.current?.insert(code)}
+          onReplaceCode={(_lang, code) => editor.current?.replaceSelectionOrAll(code)}
+          onOpenNewTab={openNewTabWithSQL}
+          onClose={() => setGenieOpen(false)}
+          onWidthChange={setGenieWidth}
+        />
+      )}
 
       {ask?.kind === "run" && (
         <ConfirmDialog
@@ -944,13 +1273,44 @@ export function SqlView(props: {
           profile={profile}
           defaultName={ask.name}
           onClose={() => setAsk(null)}
-          onSave={async (folder, name) => {
-            const t = await SQLService.SaveToWorkspace(profile, ask.path, folder, name);
+          onSave={async (folder, name, opts) => {
+            const t = await SQLService.SaveToWorkspace(profile, ask.path, folder, name, opts.keepLocal);
             const oldPath = ask.path;
             setAsk(null);
-            moveTab(oldPath, toTab(t));
-            setNotice("");
+            if (opts.keepLocal) {
+              const published = toTab(t);
+              setTabs((ts) => (ts.some((x) => x.path === published.path) ? ts : [...ts, published]));
+              setActive(published.path);
+              setNotice(`Published a copy to ${published.remote?.path ?? folder}. Your local scratchpad was kept.`);
+            } else {
+              moveTab(oldPath, toTab(t));
+              setNotice("");
+            }
             setWsKey((n) => n + 1);
+            if (side === "scratch") loadFiles();
+          }}
+        />
+      )}
+      {ask?.kind === "convert-local" && (
+        <ConvertToLocalDialog
+          name={ask.name}
+          onClose={() => setAsk(null)}
+          onConvert={async (opts) => {
+            const oldPath = ask.path;
+            await saveNow(oldPath);
+            const t = await SQLService.ConvertToLocalFile(profile, oldPath, opts.keepCopy);
+            setAsk(null);
+            if (!t?.file?.path) return;
+            const converted = toTab(t);
+            if (opts.keepCopy) {
+              setTabs((ts) => (ts.some((x) => x.path === converted.path) ? ts : [...ts, converted]));
+              setActive(converted.path);
+              setNotice(`Copied to ${converted.path}. Your scratchpad was kept.`);
+            } else {
+              moveTab(oldPath, converted);
+              setNotice(`Moved to ${converted.path}`);
+            }
+            loadTags();
             if (side === "scratch") loadFiles();
           }}
         />

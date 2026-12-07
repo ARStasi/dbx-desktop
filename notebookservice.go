@@ -28,11 +28,15 @@ import (
 // notebookHeader starts every notebook in Databricks source format.
 const notebookHeader = "# Databricks notebook source\n"
 
-// NotebookTab is an open notebook file with its content.
+// NotebookTab is an open notebook or Python script file with its content.
 type NotebookTab struct {
 	File    queries.File `json:"file"`
 	Content string       `json:"content"`
-	// Remote is set when the file is the local copy of a workspace notebook.
+	// Format is "notebook" (Databricks source format) or "script" (plain .py).
+	Format string   `json:"format"`
+	Hash   string   `json:"hash,omitempty"`
+	Tags   []string `json:"tags,omitempty"`
+	// Remote is set when the file is the local copy of a workspace notebook or file.
 	Remote *RemoteFile `json:"remote,omitempty"`
 }
 
@@ -92,13 +96,15 @@ type CellRun struct {
 	Lost bool `json:"lost"`
 }
 
-// NotebookService backs the notebook view: notebook files, running cells on
-// all-purpose clusters or serverless compute, and workspace notebooks.
+// NotebookService backs the notebook view: notebook files, clusters, running
+// cells on all-purpose clusters or serverless compute, and workspace notebooks.
 type NotebookService struct {
-	pool      *clientPool
-	store     *settings.Store
-	mirrorDir string
-	sessions  *nbexec.Sessions
+	pool       *clientPool
+	store      *settings.Store
+	meta       *queries.MetaStore
+	historyDir string
+	mirrorDir  string
+	sessions   *nbexec.Sessions
 	// kernels hold serverless sessions: local Python with Databricks Connect.
 	kernels *pykernel.Pool
 	// pyRoot holds the managed local Python runtime for serverless.
@@ -129,18 +135,21 @@ func NewNotebookService(ws *WorkspaceService) (*NotebookService, error) {
 	if err != nil {
 		return nil, err
 	}
+	baseDir := filepath.Dir(settingsPath)
 	envLock := make(chan struct{}, 1)
 	envLock <- struct{}{}
 	return &NotebookService{
-		pool:      ws.pool,
-		store:     ws.store,
-		mirrorDir: filepath.Join(filepath.Dir(settingsPath), "notebooks"),
-		sessions:  nbexec.NewSessions(),
-		kernels:   pykernel.NewPool(),
-		pyRoot:    filepath.Join(filepath.Dir(settingsPath), "python"),
-		envLock:   envLock,
-		running:   map[string]context.CancelFunc{},
-		mirrors:   map[string]*wsfiles.Mirror{},
+		pool:       ws.pool,
+		store:      ws.store,
+		meta:       queries.NewMetaStore(filepath.Join(baseDir, "scratchmeta")),
+		historyDir: filepath.Join(baseDir, "history"),
+		mirrorDir:  filepath.Join(baseDir, "notebooks"),
+		sessions:   nbexec.NewSessions(),
+		kernels:    pykernel.NewPool(),
+		pyRoot:     filepath.Join(baseDir, "python"),
+		envLock:    envLock,
+		running:    map[string]context.CancelFunc{},
+		mirrors:    map[string]*wsfiles.Mirror{},
 	}, nil
 }
 
@@ -231,7 +240,7 @@ func (s *NotebookService) remoteInfo(profile, localPath, content string) *Remote
 	if err != nil || !ok {
 		return nil
 	}
-	return &RemoteFile{Path: l.RemotePath, ModifiedAt: l.ModifiedAt, Unsaved: wsfiles.Hash(content) != l.Hash}
+	return &RemoteFile{Path: l.RemotePath, ModifiedAt: l.ModifiedAt, Unsaved: wsfiles.Hash(content) != l.Hash, Kind: l.Kind}
 }
 
 // ---------- Notebook files ----------
@@ -255,6 +264,10 @@ func (s *NotebookService) State(profile string) (NotebookViewState, error) {
 			continue
 		}
 		tab.Remote = s.remoteInfo(profile, p, tab.Content)
+		if s.meta != nil {
+			tab.Tags = s.meta.GetTags(profile, p)
+			tab.File.Tags = tab.Tags
+		}
 		out.Tabs = append(out.Tabs, tab)
 		if p == st.ActiveTab {
 			out.ActiveTab = p
@@ -288,19 +301,64 @@ func (s *NotebookService) NewNotebook(profile string) (NotebookTab, error) {
 		return NotebookTab{}, err
 	}
 	f, err := queries.NewUntitledExt(dir, queries.Notebook, notebookHeader)
-	return NotebookTab{File: f, Content: notebookHeader}, cleanFileErr(err)
+	f.Kind = "notebook"
+	return NotebookTab{File: f, Content: notebookHeader, Format: "notebook", Hash: queries.ContentHash(notebookHeader)}, cleanFileErr(err)
 }
 
-// ListNotebooks lists the notebooks in the workspace's folder, newest first.
+// NewScript creates Untitled-N.py, an empty plain Python script without a
+// Databricks notebook header, in the workspace's notebook folder.
+func (s *NotebookService) NewScript(profile string) (NotebookTab, error) {
+	dir, err := s.dir(profile)
+	if err != nil {
+		return NotebookTab{}, err
+	}
+	f, err := queries.NewUntitledExt(dir, queries.Notebook, "")
+	f.Kind = "script"
+	return NotebookTab{File: f, Content: "", Format: "script", Hash: queries.ContentHash("")}, cleanFileErr(err)
+}
+
+// ListNotebooks lists the notebooks and Python scripts in the workspace's
+// folder, newest first, with kind and stored tags attached.
 func (s *NotebookService) ListNotebooks(profile string) ([]queries.File, error) {
 	dir, err := s.dir(profile)
 	if err != nil {
 		return nil, err
 	}
-	return queries.ListExt(dir, queries.Notebook)
+	files, err := queries.ListExt(dir, queries.Notebook)
+	if err != nil {
+		return nil, err
+	}
+	for i := range files {
+		files[i].Kind = queries.DetectPythonKind(files[i].Path)
+	}
+	return s.meta.Apply(profile, files), nil
 }
 
-// OpenNotebook reads a .py notebook from anywhere on disk.
+// SearchNotebooks searches scratch notebooks and Python scripts by filename,
+// tags, and file content.
+func (s *NotebookService) SearchNotebooks(profile, query string, tags []string) ([]queries.File, error) {
+	files, err := s.ListNotebooks(profile)
+	if err != nil {
+		return nil, err
+	}
+	return queries.Search(files, query, tags), nil
+}
+
+// AllNotebookTags returns every unique tag used across scratch Python files.
+func (s *NotebookService) AllNotebookTags(profile string) ([]string, error) {
+	files, err := s.ListNotebooks(profile)
+	if err != nil {
+		return nil, err
+	}
+	return s.meta.AllTags(profile, files), nil
+}
+
+// SetNotebookTags updates the tags attached to a Python scratchpad file.
+func (s *NotebookService) SetNotebookTags(profile, path string, tags []string) ([]string, error) {
+	return s.meta.SetTags(profile, path, tags)
+}
+
+// OpenNotebook reads a .py notebook or script from anywhere on disk.
 func (s *NotebookService) OpenNotebook(p string) (NotebookTab, error) {
 	content, err := queries.ReadExt(p, queries.Notebook)
 	if err != nil {
@@ -310,37 +368,73 @@ func (s *NotebookService) OpenNotebook(p string) (NotebookTab, error) {
 	if err != nil {
 		return NotebookTab{}, cleanFileErr(err)
 	}
+	format := "script"
+	if queries.IsNotebookContent(content) {
+		format = "notebook"
+	}
 	return NotebookTab{
-		File:    queries.File{Path: p, Name: filepath.Base(p), Modified: st.ModTime().UnixMilli()},
+		File:    queries.File{Path: p, Name: filepath.Base(p), Modified: st.ModTime().UnixMilli(), Kind: format},
 		Content: content,
+		Format:  format,
+		Hash:    queries.ContentHash(content),
 	}, nil
 }
 
-// OpenNotebookWithLink reads a notebook and says whether it is the local copy
-// of a workspace notebook.
+// OpenNotebookWithLink reads a notebook or script and attaches workspace link
+// and stored tags.
 func (s *NotebookService) OpenNotebookWithLink(profile, p string) (NotebookTab, error) {
 	tab, err := s.OpenNotebook(p)
 	if err != nil {
 		return tab, err
 	}
 	tab.Remote = s.remoteInfo(profile, p, tab.Content)
+	if s.meta != nil {
+		tab.Tags = s.meta.GetTags(profile, p)
+		tab.File.Tags = tab.Tags
+	}
 	return tab, nil
 }
 
-// WriteNotebook saves a notebook's source to its file.
+// WriteNotebook saves a notebook or script's source to its file.
 func (s *NotebookService) WriteNotebook(p, content string) error {
 	return cleanFileErr(queries.WriteExt(p, queries.Notebook, content))
 }
 
-// RenameNotebook renames a notebook file within its folder. Its Python
-// session, if any, moves with it.
+// CheckNotebookChanged checks whether a local .py file changed on disk since
+// the app last read or wrote knownHash.
+func (s *NotebookService) CheckNotebookChanged(path, knownHash string) (FileSyncStatus, error) {
+	content, err := queries.ReadExt(path, queries.Notebook)
+	if errors.Is(err, os.ErrNotExist) {
+		return FileSyncStatus{Missing: true}, nil
+	}
+	if err != nil {
+		return FileSyncStatus{}, cleanFileErr(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return FileSyncStatus{}, cleanFileErr(err)
+	}
+	h := queries.ContentHash(content)
+	if h == knownHash {
+		return FileSyncStatus{Changed: false, Modified: st.ModTime().UnixMilli(), Hash: h}, nil
+	}
+	return FileSyncStatus{Changed: true, Content: content, Modified: st.ModTime().UnixMilli(), Hash: h}, nil
+}
+
+// RenameNotebook renames a notebook or script file within its folder. Its
+// Python session and tags move with it.
 func (s *NotebookService) RenameNotebook(profile, p, newName string) (queries.File, error) {
 	f, err := queries.RenameExt(p, queries.Notebook, newName)
 	if err != nil {
 		return f, cleanFileErr(err)
 	}
+	f.Kind = queries.DetectPythonKind(f.Path)
 	s.sessions.Rename(sessionKey(profile, p), sessionKey(profile, f.Path))
 	s.kernels.Rename(sessionKey(profile, p), sessionKey(profile, f.Path))
+	if s.meta != nil && profile != "" {
+		_ = s.meta.Rename(profile, p, f.Path)
+		f.Tags = s.meta.GetTags(profile, f.Path)
+	}
 	return f, nil
 }
 
@@ -360,7 +454,81 @@ func (s *NotebookService) DeleteNotebooks(profile string, paths []string) (Delet
 		go s.EndSession(profile, p)
 		out.Deleted = append(out.Deleted, p)
 	}
+	if s.meta != nil && len(out.Deleted) > 0 {
+		_ = s.meta.Delete(profile, out.Deleted...)
+	}
 	return out, nil
+}
+
+// PruneEmptyUntitled removes an untouched empty Untitled-N.py file inside the
+// workspace's scratch notebooks folder.
+func (s *NotebookService) PruneEmptyUntitled(profile, path string) (bool, error) {
+	dir, err := s.dir(profile)
+	if err != nil {
+		return false, err
+	}
+	if !queries.IsEmptyUntitled(dir, path, queries.Notebook) {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, cleanFileErr(err)
+	}
+	if s.meta != nil {
+		_ = s.meta.Delete(profile, path)
+	}
+	return true, nil
+}
+
+// ConvertNotebookToLocalFile prompts for a destination path and saves the
+// scratchpad as a permanent local .py file (optionally stripping Databricks
+// notebook headers into a clean Python script).
+func (s *NotebookService) ConvertNotebookToLocalFile(profile, localPath string, stripNotebookHeader, keepCopy bool) (NotebookTab, error) {
+	app := application.Get()
+	if app == nil {
+		return NotebookTab{}, errors.New("the file dialog is not available")
+	}
+	suggested := filepath.Base(localPath)
+	dest, err := app.Dialog.SaveFile().
+		SetFilename(suggested).
+		AddFilter("Python files", "*.py").
+		PromptForSingleSelection()
+	if err != nil || dest == "" {
+		return NotebookTab{}, err
+	}
+	if !strings.EqualFold(filepath.Ext(dest), queries.Notebook) {
+		dest += queries.Notebook
+	}
+	return s.SaveNotebookToLocalPath(profile, localPath, dest, stripNotebookHeader, keepCopy)
+}
+
+// SaveNotebookToLocalPath copies or moves a local Python scratchpad to destPath.
+func (s *NotebookService) SaveNotebookToLocalPath(profile, localPath, destPath string, stripNotebookHeader, keepCopy bool) (NotebookTab, error) {
+	content, err := queries.ReadExt(localPath, queries.Notebook)
+	if err != nil {
+		return NotebookTab{}, cleanFileErr(err)
+	}
+	if stripNotebookHeader {
+		content = queries.StripNotebookFormat(content)
+	}
+	if err := queries.WriteExt(destPath, queries.Notebook, content); err != nil {
+		return NotebookTab{}, cleanFileErr(err)
+	}
+	same := filepath.Clean(localPath) == filepath.Clean(destPath)
+	if !same && !keepCopy {
+		s.sessions.Rename(sessionKey(profile, localPath), sessionKey(profile, destPath))
+		s.kernels.Rename(sessionKey(profile, localPath), sessionKey(profile, destPath))
+		if scratch, err := s.dir(profile); err == nil && wsfiles.Within(scratch, localPath) {
+			_ = os.Remove(localPath)
+			if s.meta != nil {
+				_ = s.meta.Rename(profile, localPath, destPath)
+			}
+		}
+	} else if !same && s.meta != nil {
+		if tags := s.meta.GetTags(profile, localPath); len(tags) > 0 {
+			_, _ = s.meta.SetTags(profile, destPath, tags)
+		}
+	}
+	return s.OpenNotebookWithLink(profile, destPath)
 }
 
 // PickNotebook shows the native open dialog for a .py notebook. It returns
@@ -509,11 +677,68 @@ func (s *NotebookService) RunCell(profile, clusterID, notebookPath, code, runID 
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return CellRun{Output: cancelledOutput(), Started: info.Started, Lost: info.Lost}
+			res := cancelledOutput()
+			s.recordHistory(profile, clusterID, clusterName, notebookPath, "python", code, res)
+			return CellRun{Output: res, Started: info.Started, Lost: info.Lost}
 		}
-		return CellRun{Output: nbexec.Failed(cleanErr(err)), Started: info.Started, Lost: info.Lost}
+		res := nbexec.Failed(cleanErr(err))
+		s.recordHistory(profile, clusterID, clusterName, notebookPath, "python", code, res)
+		return CellRun{Output: res, Started: info.Started, Lost: info.Lost}
 	}
+	s.recordHistory(profile, clusterID, clusterName, notebookPath, "python", code, out)
 	return CellRun{Output: out, Started: info.Started, Lost: info.Lost}
+}
+
+func (s *NotebookService) recordHistory(profile, computeID, computeName, notebookPath, kind, code string, out nbexec.Output) {
+	if s.historyDir == "" || strings.TrimSpace(code) == "" {
+		return
+	}
+	status := strings.ToUpper(out.Status)
+	switch status {
+	case "FINISHED":
+		status = "SUCCEEDED"
+	case "ERROR":
+		status = "FAILED"
+	case "CANCELLED":
+		status = "CANCELED"
+	}
+	preview := strings.TrimSpace(out.Text)
+	if preview == "" && len(out.Rows) > 0 {
+		preview = fmt.Sprintf("%d rows", len(out.Rows))
+	} else if len(preview) > 200 {
+		preview = preview[:200] + "…"
+	}
+	errMsg := out.Error
+	if errMsg == "" && out.Status == "error" {
+		errMsg = strings.TrimSpace(out.Detail)
+	}
+	fileName := ""
+	if notebookPath != "" {
+		fileName = filepath.Base(notebookPath)
+	}
+	_ = queries.AppendHistory(queries.NotebookHistoryPath(s.historyDir, profile), queries.HistoryEntry{
+		Time:          time.Now().UnixMilli(),
+		Statement:     code,
+		WarehouseID:   computeID,
+		ComputeName:   computeName,
+		Kind:          kind,
+		FilePath:      notebookPath,
+		FileName:      fileName,
+		Status:        status,
+		RowCount:      len(out.Rows),
+		DurationMs:    out.DurationMs,
+		Error:         errMsg,
+		OutputPreview: preview,
+	})
+}
+
+// NotebookHistory returns recent cell and script executions for a workspace,
+// newest first.
+func (s *NotebookService) NotebookHistory(profile string) ([]queries.HistoryEntry, error) {
+	if s.historyDir == "" {
+		return []queries.HistoryEntry{}, nil
+	}
+	return queries.ReadHistory(queries.NotebookHistoryPath(s.historyDir, profile))
 }
 
 func (s *NotebookService) ensureClusterRunning(ctx context.Context, c *apiClients, clusterID, runID string) (string, error) {
@@ -678,7 +903,7 @@ func (s *NotebookService) NotebookPlaces(profile string) (WorkspacePlaces, error
 	}
 	for _, l := range links {
 		r := RecentWorkspaceFile{Path: l.RemotePath, Name: path.Base(l.RemotePath), Opened: l.Opened}
-		if local, err := m.LocalPath(l.RemotePath); err == nil {
+		if local, err := m.LocalPathKind(l.RemotePath, l.Kind); err == nil {
 			if content, err := queries.ReadExt(local, queries.Notebook); err == nil {
 				r.Unsaved = wsfiles.Hash(content) != l.Hash
 			}
@@ -688,9 +913,8 @@ func (s *NotebookService) NotebookPlaces(profile string) (WorkspacePlaces, error
 	return out, nil
 }
 
-// ListNotebookFolder lists the folders, Git folders and Python notebooks in a
-// workspace folder: folders first, then notebooks, each sorted by name.
-// Notebooks are reported with kind "file".
+// ListNotebookFolder lists the folders, Git folders, Python notebooks, and
+// plain .py workspace files in a workspace folder.
 func (s *NotebookService) ListNotebookFolder(profile, folder string) ([]WorkspaceItem, error) {
 	folder, err := wsfiles.CleanFolder(folder)
 	if err != nil {
@@ -725,6 +949,13 @@ func (s *NotebookService) ListNotebookFolder(profile, folder string) ([]Workspac
 				continue
 			}
 			item.Kind = "file"
+			item.Format = "notebook"
+		case workspace.ObjectTypeFile:
+			if !strings.EqualFold(path.Ext(o.Path), ".py") {
+				continue
+			}
+			item.Kind = "file"
+			item.Format = "script"
 		default:
 			continue
 		}
@@ -740,8 +971,8 @@ func (s *NotebookService) ListNotebookFolder(profile, folder string) ([]Workspac
 }
 
 // NotebookItemKind says what is at a workspace path: "" when nothing is,
-// "file" for a Python notebook, otherwise folder, repo, file (a workspace
-// file), or notebook (in another language).
+// "file" for a Python notebook, "pyfile" for a raw .py workspace file,
+// otherwise folder, repo, workspace file, or notebook (in another language).
 func (s *NotebookService) NotebookItemKind(profile, remotePath string) (string, error) {
 	c, err := s.pool.get(profile)
 	if err != nil {
@@ -761,38 +992,53 @@ func (s *NotebookService) NotebookItemKind(profile, remotePath string) (string, 
 		return "file", nil
 	case st.ObjectType == workspace.ObjectTypeNotebook:
 		return strings.ToLower(string(st.Language)) + " notebook", nil
+	case st.ObjectType == workspace.ObjectTypeFile && strings.EqualFold(path.Ext(remotePath), ".py"):
+		return "pyfile", nil
 	case st.ObjectType == workspace.ObjectTypeFile:
 		return "workspace file", nil
 	}
 	return objectKind(st.ObjectType), nil
 }
 
-func downloadNotebook(ctx context.Context, c *apiClients, remotePath string) (string, *workspace.ObjectInfo, error) {
+// CreateNotebookWorkspaceFolder creates a new subfolder inside folder in Databricks.
+func (s *NotebookService) CreateNotebookWorkspaceFolder(profile, folder, name string) (string, error) {
+	return createRemoteFolder(s.pool, profile, folder, name)
+}
+
+func downloadNotebook(ctx context.Context, c *apiClients, remotePath string) (string, *workspace.ObjectInfo, string, error) {
 	st, err := c.workspace.GetStatus(ctx, workspace.GetStatusRequest{Path: remotePath})
 	if err != nil {
 		if isMissing(err) {
-			return "", nil, fmt.Errorf("%s no longer exists in the workspace", remotePath)
+			return "", nil, "", fmt.Errorf("%s no longer exists in the workspace", remotePath)
 		}
-		return "", nil, remoteErr(err)
+		return "", nil, "", remoteErr(err)
 	}
-	if st.ObjectType != workspace.ObjectTypeNotebook {
-		return "", nil, fmt.Errorf("%s is a %s, not a notebook", remotePath, objectKind(st.ObjectType))
-	}
-	if st.Language != workspace.LanguagePython {
-		return "", nil, fmt.Errorf("%s is a %s notebook; only Python notebooks can be opened", path.Base(remotePath), strings.ToLower(string(st.Language)))
+	kind := "notebook"
+	switch st.ObjectType {
+	case workspace.ObjectTypeNotebook:
+		if st.Language != workspace.LanguagePython {
+			return "", nil, "", fmt.Errorf("%s is a %s notebook; only Python notebooks can be opened", path.Base(remotePath), strings.ToLower(string(st.Language)))
+		}
+	case workspace.ObjectTypeFile:
+		if !strings.EqualFold(path.Ext(remotePath), ".py") {
+			return "", nil, "", fmt.Errorf("%s is not a Python file", remotePath)
+		}
+		kind = "file"
+	default:
+		return "", nil, "", fmt.Errorf("%s is a %s, not a notebook or Python file", remotePath, objectKind(st.ObjectType))
 	}
 	res, err := c.workspace.Export(ctx, workspace.ExportRequest{Path: remotePath, Format: workspace.ExportFormatSource})
 	if err != nil {
-		return "", nil, remoteErr(err)
+		return "", nil, "", remoteErr(err)
 	}
 	b, err := base64.StdEncoding.DecodeString(res.Content)
 	if err != nil {
-		return "", nil, fmt.Errorf("the workspace sent %s in an unexpected form", path.Base(remotePath))
+		return "", nil, "", fmt.Errorf("the workspace sent %s in an unexpected form", path.Base(remotePath))
 	}
 	if len(b) > maxRemoteBytes {
-		return "", nil, fmt.Errorf("%s is larger than %d MB", path.Base(remotePath), maxRemoteBytes>>20)
+		return "", nil, "", fmt.Errorf("%s is larger than %d MB", path.Base(remotePath), maxRemoteBytes>>20)
 	}
-	return string(b), st, nil
+	return string(b), st, kind, nil
 }
 
 func uploadNotebook(ctx context.Context, c *apiClients, remotePath, content string) (int64, error) {
@@ -819,16 +1065,16 @@ func uploadNotebook(ctx context.Context, c *apiClients, remotePath, content stri
 	return st.ModifiedAt, nil
 }
 
-func (s *NotebookService) storeCopy(profile, remotePath, content string, modifiedAt int64) (NotebookTab, error) {
+func (s *NotebookService) storeCopy(profile, remotePath, content string, modifiedAt int64, kind string) (NotebookTab, error) {
 	m := s.mirror(profile)
-	local, err := m.LocalPath(remotePath)
+	local, err := m.LocalPathKind(remotePath, kind)
 	if err != nil {
 		return NotebookTab{}, err
 	}
 	if err := queries.WriteExt(local, queries.Notebook, content); err != nil {
 		return NotebookTab{}, cleanFileErr(err)
 	}
-	l := wsfiles.Link{RemotePath: remotePath, ModifiedAt: modifiedAt, Hash: wsfiles.Hash(content), Opened: time.Now().UnixMilli()}
+	l := wsfiles.Link{RemotePath: remotePath, ModifiedAt: modifiedAt, Hash: wsfiles.Hash(content), Opened: time.Now().UnixMilli(), Kind: kind}
 	if err := m.Put(l); err != nil {
 		return NotebookTab{}, err
 	}
@@ -836,16 +1082,22 @@ func (s *NotebookService) storeCopy(profile, remotePath, content string, modifie
 	if err != nil {
 		return NotebookTab{}, err
 	}
-	tab.Remote = &RemoteFile{Path: remotePath, ModifiedAt: modifiedAt}
+	tab.Remote = &RemoteFile{Path: remotePath, ModifiedAt: modifiedAt, Kind: kind}
 	return tab, nil
 }
 
-// SaveNotebookToWorkspace uploads a local notebook to a workspace path as a
-// Python notebook, replacing any notebook there, and returns the tab for its
-// new local copy. A scratch notebook is removed once saved, and its session
-// moves to the new copy. Callers confirm replacing an existing notebook first.
-func (s *NotebookService) SaveNotebookToWorkspace(profile, localPath, folder, name string) (NotebookTab, error) {
-	remotePath, err := wsfiles.JoinNotebookName(folder, name)
+// SaveNotebookToWorkspace uploads a local notebook or Python script to a
+// workspace path. format is "notebook" (Databricks Python notebook) or "script"
+// (raw .py workspace file). When keepLocal is false, a scratch copy is removed.
+func (s *NotebookService) SaveNotebookToWorkspace(profile, localPath, folder, name, format string, keepLocal bool) (NotebookTab, error) {
+	asScript := format == "script"
+	var remotePath string
+	var err error
+	if asScript {
+		remotePath, err = wsfiles.JoinPyFileName(folder, name)
+	} else {
+		remotePath, err = wsfiles.JoinNotebookName(folder, name)
+	}
 	if err != nil {
 		return NotebookTab{}, err
 	}
@@ -859,26 +1111,41 @@ func (s *NotebookService) SaveNotebookToWorkspace(profile, localPath, folder, na
 	}
 	if kind, err := s.NotebookItemKind(profile, remotePath); err != nil {
 		return NotebookTab{}, err
-	} else if kind != "" && kind != "file" {
+	} else if asScript && kind != "" && kind != "pyfile" {
+		return NotebookTab{}, fmt.Errorf("%s is a %s in the workspace", path.Base(remotePath), kind)
+	} else if !asScript && kind != "" && kind != "file" {
 		return NotebookTab{}, fmt.Errorf("%s is a %s in the workspace", path.Base(remotePath), kind)
 	}
 	ctx, cancel := withTimeout()
 	defer cancel()
-	modifiedAt, err := uploadNotebook(ctx, c, remotePath, content)
+	var modifiedAt int64
+	linkKind := "notebook"
+	if asScript {
+		content = queries.StripNotebookFormat(content)
+		modifiedAt, err = upload(ctx, c, remotePath, content)
+		linkKind = "file"
+	} else {
+		modifiedAt, err = uploadNotebook(ctx, c, remotePath, content)
+	}
 	if err != nil {
 		return NotebookTab{}, err
 	}
 	m := s.mirror(profile)
 	_ = m.SetLastFolder(path.Dir(remotePath))
-	tab, err := s.storeCopy(profile, remotePath, content, modifiedAt)
+	tab, err := s.storeCopy(profile, remotePath, content, modifiedAt, linkKind)
 	if err != nil {
 		return NotebookTab{}, err
 	}
 	if !samePath(localPath, tab.File.Path) {
-		s.sessions.Rename(sessionKey(profile, localPath), sessionKey(profile, tab.File.Path))
-		s.kernels.Rename(sessionKey(profile, localPath), sessionKey(profile, tab.File.Path))
-		if scratch, err := s.dir(profile); err == nil && wsfiles.Within(scratch, localPath) {
-			_ = os.Remove(localPath)
+		if !keepLocal {
+			s.sessions.Rename(sessionKey(profile, localPath), sessionKey(profile, tab.File.Path))
+			s.kernels.Rename(sessionKey(profile, localPath), sessionKey(profile, tab.File.Path))
+			if scratch, err := s.dir(profile); err == nil && wsfiles.Within(scratch, localPath) {
+				_ = os.Remove(localPath)
+				if s.meta != nil {
+					_ = s.meta.Delete(profile, localPath)
+				}
+			}
 		}
 	}
 	return tab, nil
@@ -886,9 +1153,8 @@ func (s *NotebookService) SaveNotebookToWorkspace(profile, localPath, folder, na
 
 func samePath(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
 
-// PushNotebook saves a local copy back to its workspace notebook. Unless
-// force is set it refuses when the notebook changed or was deleted in the
-// workspace since it was downloaded, and reports which.
+// PushNotebook saves a local copy back to its workspace notebook or .py file.
+// Unless force is set it refuses when the remote item changed or was deleted.
 func (s *NotebookService) PushNotebook(profile, localPath string, force bool) (PushResult, error) {
 	m := s.mirror(profile)
 	l, ok, err := m.Lookup(localPath)
@@ -896,7 +1162,7 @@ func (s *NotebookService) PushNotebook(profile, localPath string, force bool) (P
 		return PushResult{}, err
 	}
 	if !ok {
-		return PushResult{}, errors.New("this notebook is not linked to a workspace notebook")
+		return PushResult{}, errors.New("this file is not linked to a workspace notebook or file")
 	}
 	content, err := queries.ReadExt(localPath, queries.Notebook)
 	if err != nil {
@@ -908,6 +1174,7 @@ func (s *NotebookService) PushNotebook(profile, localPath string, force bool) (P
 	}
 	ctx, cancel := withTimeout()
 	defer cancel()
+	isRawFile := l.Kind == "file"
 	if !force {
 		st, err := c.workspace.GetStatus(ctx, workspace.GetStatusRequest{Path: l.RemotePath})
 		switch {
@@ -915,13 +1182,20 @@ func (s *NotebookService) PushNotebook(profile, localPath string, force bool) (P
 			return PushResult{Status: "missing"}, nil
 		case err != nil:
 			return PushResult{}, remoteErr(err)
-		case st.ObjectType != workspace.ObjectTypeNotebook:
+		case isRawFile && st.ObjectType != workspace.ObjectTypeFile:
+			return PushResult{}, fmt.Errorf("%s is now a %s in the workspace", l.RemotePath, objectKind(st.ObjectType))
+		case !isRawFile && st.ObjectType != workspace.ObjectTypeNotebook:
 			return PushResult{}, fmt.Errorf("%s is now a %s in the workspace", l.RemotePath, objectKind(st.ObjectType))
 		case st.ModifiedAt != l.ModifiedAt:
 			return PushResult{Status: "conflict", RemoteModifiedAt: st.ModifiedAt}, nil
 		}
 	}
-	modifiedAt, err := uploadNotebook(ctx, c, l.RemotePath, content)
+	var modifiedAt int64
+	if isRawFile {
+		modifiedAt, err = upload(ctx, c, l.RemotePath, content)
+	} else {
+		modifiedAt, err = uploadNotebook(ctx, c, l.RemotePath, content)
+	}
 	if err != nil {
 		return PushResult{}, err
 	}
@@ -929,12 +1203,11 @@ func (s *NotebookService) PushNotebook(profile, localPath string, force bool) (P
 	if err := m.Put(l); err != nil {
 		return PushResult{}, err
 	}
-	return PushResult{Status: "saved", Remote: &RemoteFile{Path: l.RemotePath, ModifiedAt: modifiedAt}}, nil
+	return PushResult{Status: "saved", Remote: &RemoteFile{Path: l.RemotePath, ModifiedAt: modifiedAt, Kind: l.Kind}}, nil
 }
 
-// OpenNotebookFromWorkspace downloads a workspace Python notebook and returns
-// its tab. A local copy with edits not yet saved to the workspace is kept as
-// it is; otherwise the copy is refreshed from the workspace.
+// OpenNotebookFromWorkspace downloads a workspace Python notebook or .py file
+// and returns its tab. A local copy with unsaved edits is kept as it is.
 func (s *NotebookService) OpenNotebookFromWorkspace(profile, remotePath string) (NotebookTab, error) {
 	remotePath, err := wsfiles.CleanNotebookPath(remotePath)
 	if err != nil {
@@ -942,7 +1215,7 @@ func (s *NotebookService) OpenNotebookFromWorkspace(profile, remotePath string) 
 	}
 	m := s.mirror(profile)
 	if l, ok, err := m.Get(remotePath); err == nil && ok {
-		if local, err := m.LocalPath(remotePath); err == nil {
+		if local, err := m.LocalPathKind(remotePath, l.Kind); err == nil {
 			if content, err := queries.ReadExt(local, queries.Notebook); err == nil && wsfiles.Hash(content) != l.Hash {
 				l.Opened = time.Now().UnixMilli()
 				_ = m.Put(l)
@@ -950,7 +1223,7 @@ func (s *NotebookService) OpenNotebookFromWorkspace(profile, remotePath string) 
 				if err != nil {
 					return NotebookTab{}, err
 				}
-				tab.Remote = &RemoteFile{Path: remotePath, ModifiedAt: l.ModifiedAt, Unsaved: true}
+				tab.Remote = &RemoteFile{Path: remotePath, ModifiedAt: l.ModifiedAt, Unsaved: true, Kind: l.Kind}
 				return tab, nil
 			}
 		}
@@ -966,7 +1239,7 @@ func (s *NotebookService) ReloadNotebookFromWorkspace(profile, localPath string)
 		return NotebookTab{}, err
 	}
 	if !ok {
-		return NotebookTab{}, errors.New("this notebook is not linked to a workspace notebook")
+		return NotebookTab{}, errors.New("this file is not linked to a workspace notebook or file")
 	}
 	return s.fetch(profile, l.RemotePath)
 }
@@ -978,9 +1251,9 @@ func (s *NotebookService) fetch(profile, remotePath string) (NotebookTab, error)
 	}
 	ctx, cancel := withTimeout()
 	defer cancel()
-	content, st, err := downloadNotebook(ctx, c, remotePath)
+	content, st, kind, err := downloadNotebook(ctx, c, remotePath)
 	if err != nil {
 		return NotebookTab{}, err
 	}
-	return s.storeCopy(profile, remotePath, content, st.ModifiedAt)
+	return s.storeCopy(profile, remotePath, content, st.ModifiedAt, kind)
 }

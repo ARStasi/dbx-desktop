@@ -13,7 +13,19 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as queries$0 from "./internal/queries/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+/**
+ * AllScratchpadTags returns every unique tag across SQL and Python scratchpads
+ * for a workspace.
+ */
+export function AllScratchpadTags(profile: string): $CancellablePromise<string[] | null> {
+    return $Call.ByID(3629836002, profile);
+}
 
 /**
  * NotifyCompletion is called once per SQL statement or notebook run chain,
@@ -23,12 +35,42 @@ export function NotifyCompletion(c: $models.Completion): $CancellablePromise<voi
     return $Call.ByID(2376401938, c);
 }
 
+/**
+ * PickQueriesDir opens a native folder picker for the local scratchpads root.
+ */
+export function PickQueriesDir(): $CancellablePromise<string> {
+    return $Call.ByID(1819154847);
+}
+
+/**
+ * RevealPath opens the file or folder in the OS file manager (Finder / Explorer).
+ */
+export function RevealPath(target: string): $CancellablePromise<void> {
+    return $Call.ByID(2091333079, target);
+}
+
+/**
+ * SearchAllScratchpads searches all SQL queries, Python scripts, and notebooks
+ * in a workspace's scratch folders by filename, tags, and content.
+ */
+export function SearchAllScratchpads(profile: string, query: string, tags: string[] | null): $CancellablePromise<queries$0.File[] | null> {
+    return $Call.ByID(3276448504, profile, query, tags);
+}
+
 export function SetKeepInTray(enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(3799512901, enabled);
 }
 
 export function SetNotifications(enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(2772718301, enabled);
+}
+
+/**
+ * SetQueriesDir sets a custom root folder for local scratchpads (or resets to
+ * the default when dir is empty).
+ */
+export function SetQueriesDir(dir: string): $CancellablePromise<void> {
+    return $Call.ByID(2640132604, dir);
 }
 
 export function State(): $CancellablePromise<$models.DesktopState> {

@@ -11,6 +11,10 @@ import { formatSql, mapOffset } from "./format";
 export interface EditorHandle {
   /** Inserts text at the cursor, replacing any selection. */
   insert(text: string): void;
+  /** The currently selected text, or empty string when nothing is selected. */
+  selection(): string;
+  /** Replaces the current selection, or the entire document when nothing is selected. */
+  replaceSelectionOrAll(text: string): void;
   /** The selected text, or the statement under the cursor when nothing is selected. */
   runTarget(): string;
   focus(): void;
@@ -72,6 +76,7 @@ export const Editor = forwardRef<
     /** The document's text, used only the first time a key is shown. */
     initial: string;
     onChange: (docKey: string, text: string) => void;
+    onSelectionChange?: (hasSelection: boolean) => void;
     onRun: () => void;
     onFormat: () => void;
   }
@@ -117,6 +122,9 @@ export const Editor = forwardRef<
         theme,
         EditorView.lineWrapping,
         EditorView.updateListener.of((u) => {
+          if (u.selectionSet && cb.current.onSelectionChange) {
+            cb.current.onSelectionChange(!u.state.selection.main.empty);
+          }
           if (u.docChanged && shown.current !== null && !u.transactions.some((tr) => tr.annotation(external))) {
             cb.current.onChange(shown.current, u.state.doc.toString());
           }
@@ -150,6 +158,31 @@ export const Editor = forwardRef<
       const v = view.current;
       if (!v) return;
       v.dispatch(v.state.replaceSelection(text));
+      v.focus();
+    },
+    selection() {
+      const v = view.current;
+      if (!v) return "";
+      const sel = v.state.selection.main;
+      if (sel.empty) return "";
+      return v.state.sliceDoc(sel.from, sel.to).trim();
+    },
+    replaceSelectionOrAll(text) {
+      const v = view.current;
+      if (!v) return;
+      const sel = v.state.selection.main;
+      if (!sel.empty) {
+        v.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: text },
+          selection: { anchor: sel.from, head: sel.from + text.length },
+          scrollIntoView: true,
+        });
+      } else {
+        v.dispatch({
+          changes: { from: 0, to: v.state.doc.length, insert: text },
+          scrollIntoView: true,
+        });
+      }
       v.focus();
     },
     runTarget() {

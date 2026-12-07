@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isFavorite, matches, pickCurrent, shownCatalogs, toggleFavorite } from "./catalogs.ts";
+import {
+  isFavorite,
+  matches,
+  pickCurrent,
+  schemaItemCount,
+  schemaLayout,
+  shownCatalogs,
+  toggleFavorite,
+  volumeOpenTarget,
+} from "./catalogs.ts";
 
 const all = ["hive_metastore", "main", "samples", "sandbox", "system"];
 
@@ -44,3 +53,28 @@ test("favorites toggle on and off and stay sorted", () => {
 test("a pinned schema does not count as its catalog being pinned", () => {
   assert.ok(!isFavorite([{ catalog: "main", schema: "sales" }], "main"));
 });
+
+test("schemaLayout groups only when both tables and volumes are present", () => {
+  assert.equal(schemaLayout({ includeVolumes: true, tableCount: 3, volumeCount: 2 }), "grouped");
+  assert.equal(schemaLayout({ includeVolumes: true, tableCount: 3, volumeCount: 0 }), "tables");
+  assert.equal(schemaLayout({ includeVolumes: true, tableCount: 0, volumeCount: 2 }), "volumes");
+  assert.equal(schemaLayout({ includeVolumes: true, tableCount: 0, volumeCount: 0 }), "empty");
+  assert.equal(schemaLayout({ includeVolumes: false, tableCount: 3, volumeCount: 2 }), "tables");
+  assert.equal(schemaLayout({ includeVolumes: true, tableCount: 2, volumeCount: 0, volumesError: true }), "grouped");
+});
+
+test("schemaItemCount sums tables and volumes once loaded", () => {
+  const base = { includeVolumes: true, tablesReady: true, tableCount: 4, volumesReady: true, volumeCount: 2 };
+  assert.equal(schemaItemCount(base), 6);
+  assert.equal(schemaItemCount({ ...base, volumesReady: false }), 4);
+  assert.equal(schemaItemCount({ ...base, includeVolumes: false }), 4);
+  assert.equal(schemaItemCount({ ...base, tablesReady: false, volumesReady: false }), undefined);
+});
+
+test("volumeOpenTarget keeps directories and trims file paths to their folder", () => {
+  assert.equal(volumeOpenTarget("/Volumes/main/raw/landing", true), "/Volumes/main/raw/landing");
+  assert.equal(volumeOpenTarget("/Volumes/main/raw/landing/sub/", true), "/Volumes/main/raw/landing/sub");
+  assert.equal(volumeOpenTarget("/Volumes/main/raw/landing/file.csv", false), "/Volumes/main/raw/landing");
+  assert.equal(volumeOpenTarget("/Volumes/main/raw/landing/sub/file.parquet", false), "/Volumes/main/raw/landing/sub");
+});
+

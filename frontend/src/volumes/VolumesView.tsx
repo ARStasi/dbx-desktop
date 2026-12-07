@@ -11,6 +11,7 @@ import {
 } from "../../bindings/dbx-desktop";
 import { ConfirmDialog } from "../dialogs";
 import { errorText, openExternal, relativeTime } from "../lib";
+import { useCatalogStore } from "../sql/catalogStore";
 import { VolIcon } from "./Icons";
 import {
   databricksVolumeUrl,
@@ -54,16 +55,23 @@ type ModalState =
 export function VolumesView(props: {
   workspace: Workspace;
   visible: boolean;
+  authEpoch?: number;
+  openPath?: { id: string; path: string } | null;
   onOpenInSQL: (sql: string, nameHint: string) => void;
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
   const isProd = ws.meta.prod;
+  const catalogSnap = useCatalogStore(profile, props.authEpoch ?? 0);
 
   const [ready, setReady] = useState(false);
   const [defaultVolume, setDefaultVolume] = useState("");
   const [bookmarks, setBookmarks] = useState<string[]>([]);
-  const [visibleCatalogs, setVisibleCatalogs] = useState<string[]>([]);
+  const [stateVisibleCatalogs, setStateVisibleCatalogs] = useState<string[]>([]);
+  const visibleCatalogs = catalogSnap.prefsLoaded ? catalogSnap.prefs.visible : stateVisibleCatalogs;
+  const openPathRef = useRef(props.openPath);
+  openPathRef.current = props.openPath;
+  const handledOpenPathRef = useRef("");
 
   // Keep defaultVolume in sync if the user edits workspace metadata while Volumes is mounted.
   useEffect(() => {
@@ -125,8 +133,14 @@ export function VolumesView(props: {
         const defVol = st.defaultVolume || "";
         setBookmarks(marks);
         setDefaultVolume(defVol);
-        setVisibleCatalogs(st.catalogPrefs?.visible ?? []);
-        const start = st.lastPath || defVol || marks[0] || "";
+        setStateVisibleCatalogs(st.catalogPrefs?.visible ?? []);
+        const requested = openPathRef.current;
+        const requestedClean = requested ? normalizeVolumeInput(requested.path) : "";
+        const start = requestedClean || st.lastPath || defVol || marks[0] || "";
+        if (requested && requestedClean) {
+          handledOpenPathRef.current = requested.id;
+          persistPrefs(requestedClean, marks);
+        }
         if (start) {
           setHistory([start]);
           setHistIdx(0);
@@ -241,6 +255,13 @@ export function VolumesView(props: {
     },
     [histIdx, bookmarks, persistPrefs, loadDirectory],
   );
+
+  // Navigate when opened from the Unity Catalog tree in SQL or Notebooks.
+  useEffect(() => {
+    if (!ready || !props.openPath || handledOpenPathRef.current === props.openPath.id) return;
+    handledOpenPathRef.current = props.openPath.id;
+    navigate(props.openPath.path);
+  }, [ready, props.openPath, navigate]);
 
   const goBack = useCallback(() => {
     if (histIdx <= 0) return;

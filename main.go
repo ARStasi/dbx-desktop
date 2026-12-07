@@ -6,6 +6,8 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"dbx-desktop/internal/geniecli"
 )
 
 // The built frontend is embedded into the binary.
@@ -18,6 +20,7 @@ func init() {
 	application.RegisterEvent[[]string]("files-dropped")
 	application.RegisterEvent[Completion]("completion-open")
 	application.RegisterEvent[TransferProgress]("volume-transfer")
+	application.RegisterEvent[geniecli.StreamEvent]("genie-event")
 }
 
 func main() {
@@ -55,6 +58,7 @@ func main() {
 			application.NewService(NewCloudStatusService(workspaces)),
 			application.NewService(accessService),
 			application.NewService(NewInsightsService(workspaces, accessService)),
+			application.NewService(NewGenieService(workspaces)),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

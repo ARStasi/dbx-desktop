@@ -105,3 +105,21 @@ function serializeCell(cell: Cell): string {
 export function serializeNotebook(cells: Cell[]): string {
   return `${HEADER}\n${cells.map(serializeCell).join(`\n\n${SEPARATOR}\n\n`)}\n`;
 }
+
+/** Converts notebook cells into a plain Python script without Databricks headers. */
+export function notebookToScript(cells: Cell[]): string {
+  const blocks: string[] = [];
+  for (const cell of cells) {
+    const lines = trimBlankLines(cell.source.replace(/\r\n?/g, "\n").split("\n"));
+    if (lines.length === 0 && !cell.title.trim()) continue;
+    const out: string[] = [];
+    if (cell.title.trim()) out.push(`# ${cell.title.trim()}`);
+    if (isMagic(cell.source)) {
+      out.push(...lines.map((l) => (l === "" ? "#" : `# ${l}`)));
+    } else {
+      out.push(...lines);
+    }
+    blocks.push(out.join("\n"));
+  }
+  return blocks.length ? `${blocks.join("\n\n")}\n` : "";
+}

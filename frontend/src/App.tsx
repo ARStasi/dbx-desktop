@@ -10,6 +10,7 @@ import { SqlView } from "./sql/SqlView";
 import { VolumesView } from "./volumes/VolumesView";
 import { InsightsView } from "./insights/InsightsView";
 import { useCapabilities } from "./access/useCapabilities";
+import { ScratchpadQuickSwitch } from "./ScratchpadQuickSwitch";
 import { Splash } from "./Splash";
 import { displayName, errorText, shortHost } from "./lib";
 import { CloudStatus, CloudStatusIndicator } from "./status/CloudStatus";
@@ -43,6 +44,8 @@ export default function App() {
   const [volumesOpened, setVolumesOpened] = useState<string[]>([]);
   const [completion, setCompletion] = useState<Completion | null>(null);
   const [sqlDraft, setSqlDraft] = useState<{ id: string; profile: string; sql: string } | null>(null);
+  const [volumeTarget, setVolumeTarget] = useState<{ id: string; profile: string; path: string } | null>(null);
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [splash, setSplash] = useState(true);
   const openSQL = (profile: string) => setSqlOpened((xs) => xs.includes(profile) ? xs : [...xs, profile]);
   const openNotebooks = (profile: string) => setNotebooksOpened((xs) => xs.includes(profile) ? xs : [...xs, profile]);
@@ -124,6 +127,20 @@ export default function App() {
       setView("overview");
     }
   }, [view, canSQL, canVolumes, canInsights]);
+
+  // Global Cmd/Ctrl+K opens the unified scratchpad search & quick-switcher.
+  useEffect(() => {
+    const isMac = navigator.userAgent.includes("Mac");
+    const onKey = (e: KeyboardEvent) => {
+      if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== "k") return;
+      if (!active) return;
+      e.preventDefault();
+      setQuickSwitchOpen((o) => !o);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
   const closeAndReload = () => {
     setDialog(null);
     reload();
@@ -223,6 +240,14 @@ export default function App() {
                   </button>
                 )}
               </div>
+              <button
+                type="button"
+                className="btn small qs-trigger"
+                title="Search all local scratchpads (Cmd/Ctrl+K)"
+                onClick={() => setQuickSwitchOpen(true)}
+              >
+                Search <span className="keys">{navigator.userAgent.includes("Mac") ? "⌘K" : "Ctrl+K"}</span>
+              </button>
             </>
           ) : (
             <div className="who">
@@ -231,40 +256,73 @@ export default function App() {
           )}
         </header>
 
-        {workspaces.filter((ws) => sqlOpened.includes(ws.profile.name)).map((ws) => (
-          <div key={`${ws.profile.name}:${authEpoch[ws.profile.name] ?? 0}`} className="content flush" hidden={view !== "sql" || !ws.active}>
-            <SqlView
-              workspace={ws}
-              visible={view === "sql" && ws.active}
-              openRequest={completion?.kind === "sql" && completion.profile === ws.profile.name ? completion : null}
-              draftQuery={sqlDraft?.profile === ws.profile.name ? sqlDraft : null}
-            />
-          </div>
-        ))}
+        {workspaces.filter((ws) => sqlOpened.includes(ws.profile.name)).map((ws) => {
+          const epoch = authEpoch[ws.profile.name] ?? 0;
+          return (
+            <div key={`${ws.profile.name}:${epoch}`} className="content flush" hidden={view !== "sql" || !ws.active}>
+              <SqlView
+                workspace={ws}
+                visible={view === "sql" && ws.active}
+                authEpoch={epoch}
+                includeVolumes={ws.active ? canVolumes : true}
+                openRequest={completion?.kind === "sql" && completion.profile === ws.profile.name ? completion : null}
+                draftQuery={sqlDraft?.profile === ws.profile.name ? sqlDraft : null}
+                onOpenVolume={
+                  canVolumes
+                    ? (path) => {
+                        openVolumes(ws.profile.name);
+                        setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
+                        setView("volumes");
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          );
+        })}
 
-        {workspaces.filter((ws) => notebooksOpened.includes(ws.profile.name)).map((ws) => (
-          <div key={`${ws.profile.name}:${authEpoch[ws.profile.name] ?? 0}`} className="content flush" hidden={view !== "notebooks" || !ws.active}>
-            <NotebookView
-              workspace={ws}
-              visible={view === "notebooks" && ws.active}
-              openRequest={completion?.kind === "notebooks" && completion.profile === ws.profile.name ? completion : null}
-            />
-          </div>
-        ))}
+        {workspaces.filter((ws) => notebooksOpened.includes(ws.profile.name)).map((ws) => {
+          const epoch = authEpoch[ws.profile.name] ?? 0;
+          return (
+            <div key={`${ws.profile.name}:${epoch}`} className="content flush" hidden={view !== "notebooks" || !ws.active}>
+              <NotebookView
+                workspace={ws}
+                visible={view === "notebooks" && ws.active}
+                authEpoch={epoch}
+                includeVolumes={ws.active ? canVolumes : true}
+                openRequest={completion?.kind === "notebooks" && completion.profile === ws.profile.name ? completion : null}
+                onOpenVolume={
+                  canVolumes
+                    ? (path) => {
+                        openVolumes(ws.profile.name);
+                        setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
+                        setView("volumes");
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          );
+        })}
 
-        {workspaces.filter((ws) => volumesOpened.includes(ws.profile.name)).map((ws) => (
-          <div key={`${ws.profile.name}:${authEpoch[ws.profile.name] ?? 0}`} className="content flush" hidden={view !== "volumes" || !ws.active}>
-            <VolumesView
-              workspace={ws}
-              visible={view === "volumes" && ws.active}
-              onOpenInSQL={(sql) => {
-                openSQL(ws.profile.name);
-                setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
-                setView("sql");
-              }}
-            />
-          </div>
-        ))}
+        {workspaces.filter((ws) => volumesOpened.includes(ws.profile.name)).map((ws) => {
+          const epoch = authEpoch[ws.profile.name] ?? 0;
+          return (
+            <div key={`${ws.profile.name}:${epoch}`} className="content flush" hidden={view !== "volumes" || !ws.active}>
+              <VolumesView
+                workspace={ws}
+                visible={view === "volumes" && ws.active}
+                authEpoch={epoch}
+                openPath={volumeTarget?.profile === ws.profile.name ? volumeTarget : null}
+                onOpenInSQL={(sql) => {
+                  openSQL(ws.profile.name);
+                  setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
+                  setView("sql");
+                }}
+              />
+            </div>
+          );
+        })}
 
         {active && view === "insights" && canInsights && (
           <div key={`${active.profile.name}:${authEpoch[active.profile.name] ?? 0}`} className="content flush">
@@ -381,6 +439,28 @@ export default function App() {
         />
       )}
       {dialog?.kind === "signing-in" && <SigningInDialog host={dialog.ws.profile.host} />}
+      {quickSwitchOpen && active && (
+        <ScratchpadQuickSwitch
+          profile={active.profile.name}
+          canSQL={canSQL}
+          onClose={() => setQuickSwitchOpen(false)}
+          onSelect={(f) => {
+            setQuickSwitchOpen(false);
+            const targetKind = f.kind === "sql" ? "sql" : "notebooks";
+            if (targetKind === "sql") openSQL(active.profile.name);
+            else openNotebooks(active.profile.name);
+            setCompletion({
+              id: crypto.randomUUID(),
+              kind: targetKind,
+              profile: active.profile.name,
+              path: f.path,
+              name: f.name,
+              status: "finished",
+            });
+            setView(targetKind);
+          }}
+        />
+      )}
       {splash && <Splash ready={loaded} onDone={() => setSplash(false)} />}
     </div>
   );

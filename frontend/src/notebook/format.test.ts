@@ -1,7 +1,7 @@
 // Run with: node --test src/notebook/format.test.ts
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseNotebook, serializeNotebook, type Cell } from "./format.ts";
+import { notebookToScript, parseNotebook, serializeNotebook, type Cell } from "./format.ts";
 
 const plain = (cells: Cell[]) => cells.map(({ source, title }) => ({ source, title }));
 
@@ -65,4 +65,12 @@ test("a Python cell with a comment that mentions MAGIC stays Python", () => {
 test("magic cells are prefixed on write, blank lines included", () => {
   const out = serializeNotebook([{ id: "a", source: "%sql\nSELECT 1\n\nSELECT 2", title: "" }]);
   assert.equal(out, "# Databricks notebook source\n# MAGIC %sql\n# MAGIC SELECT 1\n# MAGIC\n# MAGIC SELECT 2\n");
+});
+
+test("notebookToScript converts cells to plain Python without notebook headers", () => {
+  const script = notebookToScript([
+    { id: "1", title: "Setup", source: "x = 1" },
+    { id: "2", title: "", source: "%sql\nSELECT 1" },
+  ]);
+  assert.equal(script, "# Setup\nx = 1\n\n# %sql\n# SELECT 1\n");
 });

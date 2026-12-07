@@ -35,3 +35,10 @@ export function notebookName(name: string): string {
   if (!n || n === "." || n === ".." || /[/\\]/.test(n)) return "";
   return n;
 }
+
+/** The Python script workspace file name: trimmed, with .py added when missing. Empty if unusable. */
+export function pyFileName(name: string): string {
+  const n = name.trim();
+  if (!n || n === "." || n === ".." || /[/\\]/.test(n)) return "";
+  return /\.py$/i.test(n) ? n : `${n}.py`;
+}

@@ -8,12 +8,16 @@ import type { Events } from "@wailsio/runtime";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import type * as main$0 from "../../../../../dbx-desktop/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as geniecli$0 from "../../../../../dbx-desktop/internal/geniecli/models.js";
 
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
             "completion-open": main$0.Completion;
             "files-dropped": string[] | null;
+            "genie-event": geniecli$0.StreamEvent;
             "volume-transfer": main$0.TransferProgress;
         }
     }

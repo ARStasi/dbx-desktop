@@ -12,6 +12,9 @@ import * as dbcfg$0 from "./internal/dbcfg/models.js";
 import * as dbcli$0 from "./internal/dbcli/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as geniecli$0 from "./internal/geniecli/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as nbexec$0 from "./internal/nbexec/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -156,6 +159,8 @@ export interface DesktopState {
     "notificationsAvailable": boolean;
     "notificationsAllowed": boolean;
     "notificationError": string;
+    "queriesDir": string;
+    "defaultQueriesDir": string;
 }
 
 /**
@@ -168,6 +173,64 @@ export interface FailedRun {
     "message": string;
     "endTime": number;
     "url": string;
+}
+
+/**
+ * FileSyncStatus reports whether a local file changed on disk outside the app.
+ */
+export interface FileSyncStatus {
+    "changed": boolean;
+    "missing": boolean;
+    "content"?: string;
+    "modified"?: number;
+    "hash"?: string;
+}
+
+/**
+ * GenieRunRequest describes one prompt sent from the SQL scratchpad or Notebook
+ * view to the Genie Code CLI.
+ */
+export interface GenieRunRequest {
+    "runId": string;
+    "profile": string;
+
+    /**
+     * "sql" | "notebook"
+     */
+    "surface": string;
+
+    /**
+     * "ask" | "edit"
+     */
+    "mode": string;
+    "threadId": string;
+    "filePath": string;
+    "fileName": string;
+    "prompt": string;
+    "selection": string;
+    "activeContent": string;
+    "warehouseName": string;
+    "computeName": string;
+    "cellIndex": number;
+    "cellLanguage": string;
+    "cellSource": string;
+    "lastError": string;
+    "isProd": boolean;
+}
+
+/**
+ * GenieRunResponse is returned when a Genie turn finishes or is cancelled.
+ */
+export interface GenieRunResponse {
+    "threadId": string;
+    "finalMessage": string;
+    "filesChanged": geniecli$0.FileChange[] | null;
+    "fileUpdated": boolean;
+    "updatedContent": string;
+    "inputTokens": number;
+    "outputTokens": number;
+    "cancelled": boolean;
+    "error"?: string;
 }
 
 /**
@@ -210,14 +273,21 @@ export interface LocalUploadPlan {
 }
 
 /**
- * NotebookTab is an open notebook file with its content.
+ * NotebookTab is an open notebook or Python script file with its content.
  */
 export interface NotebookTab {
     "file": queries$0.File;
     "content": string;
 
     /**
-     * Remote is set when the file is the local copy of a workspace notebook.
+     * Format is "notebook" (Databricks source format) or "script" (plain .py).
+     */
+    "format": string;
+    "hash"?: string;
+    "tags"?: string[] | null;
+
+    /**
+     * Remote is set when the file is the local copy of a workspace notebook or file.
      */
     "remote"?: RemoteFile | null;
 }
@@ -296,6 +366,8 @@ export interface PushResult {
 export interface QueryTab {
     "file": queries$0.File;
     "content": string;
+    "hash"?: string;
+    "tags"?: string[] | null;
 
     /**
      * Remote is set when the file is the local copy of a workspace file.
@@ -314,7 +386,7 @@ export interface RecentWorkspaceFile {
 }
 
 /**
- * RemoteFile describes the workspace file behind a query tab.
+ * RemoteFile describes the workspace file behind a query or notebook tab.
  */
 export interface RemoteFile {
     "path": string;
@@ -329,6 +401,12 @@ export interface RemoteFile {
      * Unsaved is true when the local copy has edits not saved to the workspace.
      */
     "unsaved": boolean;
+
+    /**
+     * Kind is "file" for a raw workspace file (such as .py or .sql) or "notebook"
+     * for a Databricks notebook.
+     */
+    "kind"?: string;
 }
 
 /**
@@ -470,10 +548,15 @@ export interface WorkspaceItem {
     "name": string;
 
     /**
-     * Kind is folder, repo (a Git folder) or file. Only .sql files are listed.
+     * Kind is folder, repo (a Git folder) or file.
      */
     "kind": string;
     "modified": number;
+
+    /**
+     * Format distinguishes "notebook" from "script" for Python items.
+     */
+    "format"?: string;
 }
 
 /**

@@ -31,7 +31,11 @@ function Elapsed(props: { since: number }) {
 const GRID_MAX = 360;
 
 /** What a cell produced, under its editor. */
-export function CellOutput(props: { run: CellRunState; onCancel: () => void }) {
+export function CellOutput(props: {
+  run: CellRunState;
+  onCancel: () => void;
+  onFixWithGenie?: (errorDetail: string) => void;
+}) {
   const { run } = props;
   if (run.phase === "queued") {
     return (
@@ -85,7 +89,17 @@ export function CellOutput(props: { run: CellRunState; onCancel: () => void }) {
     <div className="cell-out" aria-live="polite">
       {out.status === "error" && (
         <div className="cell-error" role="alert">
-          <strong>{out.error}</strong>
+          <div className="cell-error-head">
+            <strong>{out.error}</strong>
+            {props.onFixWithGenie && (
+              <button
+                className="btn small"
+                onClick={() => props.onFixWithGenie?.(out.detail?.trim() || out.error)}
+              >
+                Fix with Genie
+              </button>
+            )}
+          </div>
           {out.detail && out.detail.trim() !== out.error && (
             <details>
               <summary>Traceback</summary>
@@ -96,7 +110,17 @@ export function CellOutput(props: { run: CellRunState; onCancel: () => void }) {
       )}
       {out.status === "failed" && (
         <div className="cell-error" role="alert">
-          <strong>{out.error}</strong>
+          <div className="cell-error-head">
+            <strong>{out.error}</strong>
+            {props.onFixWithGenie && (
+              <button
+                className="btn small"
+                onClick={() => props.onFixWithGenie?.(out.detail?.trim() || out.error)}
+              >
+                Fix with Genie
+              </button>
+            )}
+          </div>
           {out.detail && out.detail.trim() !== out.error && (
             <details>
               <summary>Details</summary>

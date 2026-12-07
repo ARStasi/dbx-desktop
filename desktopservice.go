@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +19,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
+	"dbx-desktop/internal/queries"
 	"dbx-desktop/internal/settings"
 )
 
@@ -33,6 +39,8 @@ type DesktopState struct {
 	NotificationsAvailable bool                  `json:"notificationsAvailable"`
 	NotificationsAllowed   bool                  `json:"notificationsAllowed"`
 	NotificationError      string                `json:"notificationError"`
+	QueriesDir             string                `json:"queriesDir"`
+	DefaultQueriesDir      string                `json:"defaultQueriesDir"`
 }
 
 type desktopNotifier interface {
@@ -113,7 +121,140 @@ func (s *DesktopService) State() DesktopState {
 			st.NotificationError = err.Error()
 		}
 	}
+	if def, err := queries.DefaultRoot(); err == nil {
+		st.DefaultQueriesDir = def
+	}
+	if custom, err := s.store.QueriesDir(); err == nil {
+		st.QueriesDir = custom
+	}
 	return st
+}
+
+// PickQueriesDir opens a native folder picker for the local scratchpads root.
+func (s *DesktopService) PickQueriesDir() (string, error) {
+	app := application.Get()
+	if app == nil {
+		return "", errors.New("the folder picker is not available")
+	}
+	dir, err := app.Dialog.OpenFile().
+		SetTitle("Choose scratchpads folder").
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil || dir == "" {
+		return "", err
+	}
+	if err := s.SetQueriesDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// SetQueriesDir sets a custom root folder for local scratchpads (or resets to
+// the default when dir is empty).
+func (s *DesktopService) SetQueriesDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir != "" {
+		if !filepath.IsAbs(dir) {
+			return errors.New("scratchpads folder must be an absolute path")
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return cleanFileErr(err)
+		}
+	}
+	return s.store.SetQueriesDir(dir)
+}
+
+// RevealPath opens the file or folder in the OS file manager (Finder / Explorer).
+func (s *DesktopService) RevealPath(target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" || !filepath.IsAbs(target) {
+		return errors.New("invalid path")
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		// If the file doesn't exist yet, try revealing its parent folder.
+		parent := filepath.Dir(target)
+		if pst, perr := os.Stat(parent); perr == nil && pst.IsDir() {
+			target = parent
+			st = pst
+		} else {
+			return cleanFileErr(err)
+		}
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		if st.IsDir() {
+			cmd = exec.Command("open", target)
+		} else {
+			cmd = exec.Command("open", "-R", target)
+		}
+	case "windows":
+		if st.IsDir() {
+			cmd = exec.Command("explorer", target)
+		} else {
+			cmd = exec.Command("explorer", "/select,"+target)
+		}
+	default:
+		dir := target
+		if !st.IsDir() {
+			dir = filepath.Dir(target)
+		}
+		cmd = exec.Command("xdg-open", dir)
+	}
+	return cmd.Start()
+}
+
+func (s *DesktopService) scratchRoot() (string, error) {
+	if custom, err := s.store.QueriesDir(); err == nil && custom != "" {
+		return custom, nil
+	}
+	return queries.DefaultRoot()
+}
+
+func (s *DesktopService) metaStore() *queries.MetaStore {
+	return queries.NewMetaStore(filepath.Join(s.store.Dir(), "scratchmeta"))
+}
+
+// SearchAllScratchpads searches all SQL queries, Python scripts, and notebooks
+// in a workspace's scratch folders by filename, tags, and content.
+func (s *DesktopService) SearchAllScratchpads(profile, query string, tags []string) ([]queries.File, error) {
+	root, err := s.scratchRoot()
+	if err != nil {
+		return nil, err
+	}
+	sqlDir := queries.Dir(root, profile)
+	nbDir := filepath.Join(sqlDir, "notebooks")
+	sqlFiles, err := queries.List(sqlDir)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sqlFiles {
+		sqlFiles[i].Kind = "sql"
+	}
+	nbFiles, err := queries.ListExt(nbDir, queries.Notebook)
+	if err != nil {
+		return nil, err
+	}
+	for i := range nbFiles {
+		nbFiles[i].Kind = queries.DetectPythonKind(nbFiles[i].Path)
+	}
+	all := append(sqlFiles, nbFiles...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Modified > all[j].Modified })
+	all = s.metaStore().Apply(profile, all)
+	return queries.Search(all, query, tags), nil
+}
+
+// AllScratchpadTags returns every unique tag across SQL and Python scratchpads
+// for a workspace.
+func (s *DesktopService) AllScratchpadTags(profile string) ([]string, error) {
+	all, err := s.SearchAllScratchpads(profile, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return s.metaStore().AllTags(profile, all), nil
 }
 
 func (s *DesktopService) SetKeepInTray(enabled bool) error {
