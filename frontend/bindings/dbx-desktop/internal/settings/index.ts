@@ -8,6 +8,7 @@ export type {
     ExecutionDefaults,
     ExplorerPrefs,
     NavigationState,
+    ProjectEntry,
     SecurityPrefs,
     VisibilityPrefs,
     VolumePrefs,

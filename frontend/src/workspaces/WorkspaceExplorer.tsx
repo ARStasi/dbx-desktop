@@ -36,7 +36,7 @@ export interface WorkspaceExplorerProps {
   prefs: ExplorerPrefs;
   primaryProfile: string;
   splitProfile: string;
-  activeAppView: string; // "workspace" | "profiles" | "status" | "settings"
+  activeAppView: string; // "workspace" | "projects" | "profiles" | "status" | "settings"
   workspaceViews: Record<string, WorkspaceView>;
   authEpoch: Record<string, number>;
   cli: AppStatus["cli"] | undefined;
@@ -49,7 +49,7 @@ export interface WorkspaceExplorerProps {
   onConfigure: (ws: Workspace) => void;
   onSignIn: (ws: Workspace) => void;
   onAddWorkspace: () => void;
-  onOpenAppView: (view: "profiles" | "status" | "settings") => void;
+  onOpenAppView: (view: "projects" | "profiles" | "status" | "settings") => void;
   onWorkspaceMutated: () => void;
 }
 
@@ -848,6 +848,16 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
       </div>
 
       <div className="rail-spacer" />
+      <button
+        type="button"
+        className="rail-item"
+        aria-current={props.activeAppView === "projects" ? "true" : undefined}
+        onClick={() => props.onOpenAppView("projects")}
+        title="Local Databricks Projects, Asset Bundles, Git & Stage-Gated Promotion"
+      >
+        <span aria-hidden="true">◩</span>
+        <span className="name">Projects & Deploy</span>
+      </button>
       <CloudStatusIndicator
         state={props.cloudStatus}
         active={props.activeAppView === "status"}

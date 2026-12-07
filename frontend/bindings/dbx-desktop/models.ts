@@ -6,6 +6,9 @@
 import * as access$0 from "./internal/access/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as bundles$0 from "./internal/bundles/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as dbcfg$0 from "./internal/dbcfg/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -15,7 +18,13 @@ import * as dbcli$0 from "./internal/dbcli/models.js";
 import * as geniecli$0 from "./internal/geniecli/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as gitcli$0 from "./internal/gitcli/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as nbexec$0 from "./internal/nbexec/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as projects$0 from "./internal/projects/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as queries$0 from "./internal/queries/models.js";
@@ -249,6 +258,30 @@ export interface GenieRunResponse {
 }
 
 /**
+ * GitFolderSyncResult reports or updates a Databricks Git Folder against the
+ * project's local Git branch.
+ */
+export interface GitFolderSyncResult {
+    "found": boolean;
+    "repoId": number;
+    "workspacePath": string;
+    "workspaceBranch": string;
+    "localBranch": string;
+    "headCommitId": string;
+    "drifted": boolean;
+    "updated": boolean;
+    "message"?: string;
+}
+
+/**
+ * GraduateResult is returned after promoting a scratchpad file into a project.
+ */
+export interface GraduateResult {
+    "project": ProjectDetail;
+    "fileRelPath": string;
+}
+
+/**
  * InsightParams is what the user chooses in the Insights view.
  */
 export interface InsightParams {
@@ -356,6 +389,64 @@ export interface Overview {
     "warehouses": Warehouse[] | null;
     "warehousesError": string;
     "fetchedAt": number;
+}
+
+/**
+ * ProjectDetail is the full state for one opened local project.
+ */
+export interface ProjectDetail {
+    "entry": settings$0.ProjectEntry;
+    "exists": boolean;
+    "files": projects$0.FileNode[] | null;
+    "bundle": projects$0.BundleManifest;
+    "pipeline": projects$0.PipelineConfig;
+    "resources": projects$0.ResourceInventory;
+    "hasWorkflow": boolean;
+    "stageProfiles": { [_ in string]?: string } | null;
+}
+
+/**
+ * ProjectFileContent holds one file's text and classification.
+ */
+export interface ProjectFileContent {
+    "relPath": string;
+    "absPath": string;
+    "name": string;
+    "kind": string;
+    "content": string;
+}
+
+/**
+ * ProjectSummary is a lightweight row shown in the project switcher.
+ */
+export interface ProjectSummary {
+    "id": string;
+    "name": string;
+    "path": string;
+    "exists": boolean;
+    "hasBundle": boolean;
+    "hasWorkflow": boolean;
+    "activeStage": string;
+    "stageCount": number;
+    "stageProfiles": { [_ in string]?: string } | null;
+    "gitBranch"?: string;
+    "gitClean": boolean;
+    "isGitRepo": boolean;
+    "lastOpenedAt": number;
+}
+
+/**
+ * PromotionPRResult summarizes a stage-gated promotion handoff to GitHub / GHE.
+ */
+export interface PromotionPRResult {
+    "stage": string;
+    "branch": string;
+    "baseBranch": string;
+    "validation": bundles$0.ValidationResult;
+    "plan"?: bundles$0.PlanResult | null;
+    "pr": gitcli$0.CreatePRResult;
+    "pushed": boolean;
+    "pushNote"?: string;
 }
 
 /**

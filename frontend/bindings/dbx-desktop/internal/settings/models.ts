@@ -88,6 +88,20 @@ export interface NavigationState {
 }
 
 /**
+ * ProjectEntry is one registered local Databricks project. Personal profile
+ * bindings live here (never committed to Git) so teammates can share a repo
+ * with different ~/.databrickscfg profile names.
+ */
+export interface ProjectEntry {
+    "id": string;
+    "name": string;
+    "path": string;
+    "activeStage"?: string;
+    "stageProfiles"?: { [_ in string]?: string } | null;
+    "lastOpenedAt"?: number;
+}
+
+/**
  * SecurityPrefs stores per-workspace safety and guardrail preferences.
  * When Customized is false, effective defaults derive from WorkspaceMeta.Prod.
  */

@@ -135,6 +135,24 @@ type DesktopPrefs struct {
 	Notifications bool `json:"notifications"`
 }
 
+// ProjectEntry is one registered local Databricks project. Personal profile
+// bindings live here (never committed to Git) so teammates can share a repo
+// with different ~/.databrickscfg profile names.
+type ProjectEntry struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Path          string            `json:"path"`
+	ActiveStage   string            `json:"activeStage,omitempty"`
+	StageProfiles map[string]string `json:"stageProfiles,omitempty"`
+	LastOpenedAt  int64             `json:"lastOpenedAt,omitempty"`
+}
+
+// ProjectsPrefs stores registered local projects and the active selection.
+type ProjectsPrefs struct {
+	ActiveProjectID string         `json:"activeProjectId,omitempty"`
+	Projects        []ProjectEntry `json:"projects,omitempty"`
+}
+
 type data struct {
 	Active     string                   `json:"active"`
 	Workspaces map[string]WorkspaceMeta `json:"workspaces"`
@@ -148,6 +166,7 @@ type data struct {
 	CloudWatch map[string][]string      `json:"cloudWatch,omitempty"`
 	Desktop    *DesktopPrefs            `json:"desktop,omitempty"`
 	Explorer   *ExplorerPrefs           `json:"explorer,omitempty"`
+	Projects   *ProjectsPrefs           `json:"projects,omitempty"`
 }
 
 func defaultExplorerPrefs() ExplorerPrefs {
@@ -436,6 +455,42 @@ func (s *Store) Forget(profile string) error {
 			d.Explorer.SplitProfile = ""
 		}
 	}
+	if d.Projects != nil {
+		for i := range d.Projects.Projects {
+			for st, prof := range d.Projects.Projects[i].StageProfiles {
+				if prof == profile {
+					delete(d.Projects.Projects[i].StageProfiles, st)
+				}
+			}
+		}
+	}
+	return s.write(d)
+}
+
+// Projects returns the registered local projects and active project ID.
+func (s *Store) Projects() (ProjectsPrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if d.Projects == nil {
+		return ProjectsPrefs{Projects: []ProjectEntry{}}, err
+	}
+	p := *d.Projects
+	if p.Projects == nil {
+		p.Projects = []ProjectEntry{}
+	}
+	return p, err
+}
+
+// SetProjects saves the registered local projects and active project ID.
+func (s *Store) SetProjects(p ProjectsPrefs) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	d.Projects = &p
 	return s.write(d)
 }
 

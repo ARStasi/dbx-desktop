@@ -7,6 +7,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"dbx-desktop/internal/bundles"
 	"dbx-desktop/internal/geniecli"
 )
 
@@ -21,6 +22,7 @@ func init() {
 	application.RegisterEvent[Completion]("completion-open")
 	application.RegisterEvent[TransferProgress]("volume-transfer")
 	application.RegisterEvent[geniecli.StreamEvent]("genie-event")
+	application.RegisterEvent[bundles.StreamEvent]("bundle-event")
 }
 
 func main() {
@@ -41,6 +43,8 @@ func main() {
 		log.Fatal(err)
 	}
 	accessService := NewAccessService(workspaces)
+	projectService := NewProjectService(workspaces)
+	gitService := NewGitService(workspaces, projectService)
 	desktop, err := NewDesktopService(workspaces.store)
 	if err != nil {
 		log.Fatal(err)
@@ -59,6 +63,8 @@ func main() {
 			application.NewService(accessService),
 			application.NewService(NewInsightsService(workspaces, accessService)),
 			application.NewService(NewGenieService(workspaces)),
+			application.NewService(projectService),
+			application.NewService(gitService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

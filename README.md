@@ -98,7 +98,16 @@ Insights, built on Unity Catalog system tables, is built:
 
 The Insights SQL was run against the development workspace's system tables. Restricted access was tested with unit tests only, because the development account is a workspace admin.
 
-Pillars 3 to 5 (file drop, jobs monitor, local projects) are not started.
+Projects, Databricks Asset Bundles (DABs), Git, and Enterprise Stage-Gated Promotion are built (see [PROJECTS_SPEC.md](PROJECTS_SPEC.md)):
+
+- **Local Projects IDE (`Projects & Deploy`):** Author and run project **Notebooks**, **SQL files**, **Lakeflow Jobs**, and **Lakeflow Declarative Pipelines** locally while backed by any target Databricks workspace (reusing SQL warehouses, serverless Databricks Connect, clusters, and Genie Code CLI)
+- **Graduate from Scratchpad:** Click **To Project** in any SQL scratchpad or Notebook to promote a draft directly into a new or existing DABs project (optionally generating a linked Lakeflow Job and GitHub Actions workflow)
+- **Configurable Promotion Pipelines:** Define custom ordered stages (e.g., `Dev → Test → Prod` or `Sandbox → Dev → UAT → Prod`) in `.dbx-desktop/pipeline.json` and sync targets/variables with `databricks.yml`. Local `~/.databrickscfg` profile bindings live per-user in `settings.json` (auto-matched by workspace host URL) so personal profile names are never committed to Git
+- **Mixed Delivery & Enterprise Stage Gates:** Each stage selects `direct` (`databricks bundle deploy`), `guarded-direct` (plan diff preview + confirmation guardrails), or `pr-gated` (blocks direct deploy at the Go service boundary, runs validation + optional read-only plan, pushes a branch, and opens a GitHub / GitHub Enterprise Pull Request with the bundle plan summary attached)
+- **Visual Lakeflow Authoring & Streaming DABs Console:** Visual form + DAG preview + YAML toggle for Lakeflow Jobs and Lakeflow Pipelines (`resources/*.yml`), with live streaming output for `validate`, `plan`, `deploy`, and `bundle run`
+- **Built-In Git & GitHub Enterprise / Actions:** Branch management, staged/unstaged diff viewer, commit/push/pull, optional Databricks Git Folder sync, GitHub Actions workflow generator (supporting OIDC or Service Principal secrets, custom runner labels, and GitHub Environment approval gates), plus live PR and Actions run/approval status via `gh` CLI (with browser compare fallback)
+
+Pillars 3 and 4 (file drop table creation wizard, dedicated jobs monitor) remain future work.
 
 ## Requirements
 
@@ -158,6 +167,8 @@ DATABRICKS_CONFIG_FILE=/tmp/test.databrickscfg DBX_DESKTOP_CONFIG_DIR=/tmp/dbx-d
 | `internal/nbexec` | Runs Python on a cluster through the Command Execution API and keeps one session per notebook |
 | `serverless.go`, `internal/pykernel` | Serverless notebooks: the local Python environments and one Databricks Connect process per notebook |
 | `genieservice.go`, `internal/geniecli` | Genie Code CLI detection, streaming `genie exec --json` runner, and prompt/context wiring for SQL and notebooks |
+| `projectservice.go`, `internal/projects`, `internal/bundles` | Local DABs projects, Lakeflow Job/Pipeline YAML authoring, stage-gate pipeline policies, GitHub Actions scaffolding, and streaming Databricks CLI bundle runner |
+| `gitservice.go`, `internal/gitcli` | Portable `git` and `gh` CLI wrappers (GitHub Enterprise host support, diffs, commits, PRs, Actions run status) and Databricks Git Folder sync |
 | `frontend/src` | React UI |
 | `frontend/bindings` | Generated TypeScript bindings; do not edit |
 

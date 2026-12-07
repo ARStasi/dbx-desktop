@@ -99,6 +99,7 @@ export function SqlView(props: {
   openRequest?: Completion | null;
   draftQuery?: { id: string; sql: string } | null;
   onOpenVolume?: (path: string) => void;
+  onGraduateFile?: (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => void;
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
@@ -1067,6 +1068,21 @@ export function SqlView(props: {
           {canStop && (
             <button className="btn small" onClick={() => setAsk({ kind: "stop", wh: warehouse })}>
               Stop
+            </button>
+          )}
+          {activeTab && props.onGraduateFile && (
+            <button
+              className="btn small"
+              title="Graduate this query into a Databricks Asset Bundle project for Git & Dev/Test/Prod deployment"
+              onClick={() =>
+                props.onGraduateFile?.({
+                  path: activeTab.path,
+                  name: activeTab.name,
+                  kind: "sql",
+                })
+              }
+            >
+              ◩ To Project
             </button>
           )}
           {!genieDisabled && (

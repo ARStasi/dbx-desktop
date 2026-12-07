@@ -32,6 +32,7 @@ export interface WorkspacePaneProps {
   onOpenSearch: () => void;
   onOpenInSQL: (sql: string) => void;
   onOpenVolume: (path: string) => void;
+  onGraduateFile?: (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => void;
   onSwapPanes?: () => void;
   onCloseSplit?: () => void;
   onFocusPane?: () => void;
@@ -203,6 +204,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
             openRequest={props.completion?.kind === "sql" && props.completion.profile === profile ? props.completion : null}
             draftQuery={props.sqlDraft?.profile === profile ? props.sqlDraft : null}
             onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
+            onGraduateFile={props.onGraduateFile}
           />
         </div>
       )}
@@ -216,6 +218,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
             includeVolumes={canVolumes}
             openRequest={props.completion?.kind === "notebooks" && props.completion.profile === profile ? props.completion : null}
             onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
+            onGraduateFile={props.onGraduateFile}
           />
         </div>
       )}

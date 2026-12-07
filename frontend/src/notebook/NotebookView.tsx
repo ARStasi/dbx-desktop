@@ -175,6 +175,7 @@ export function NotebookView(props: {
   includeVolumes?: boolean;
   openRequest?: Completion | null;
   onOpenVolume?: (path: string) => void;
+  onGraduateFile?: (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => void;
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
@@ -1721,6 +1722,21 @@ export function NotebookView(props: {
               onClick={() => (sec.confirmComputeStart ? setAsk({ kind: "start", cluster }) : startCluster(cluster))}
             >
               Start
+            </button>
+          )}
+          {activeTab && props.onGraduateFile && (
+            <button
+              className="btn small"
+              title="Graduate this notebook into a Databricks Asset Bundle project for Git & Dev/Test/Prod deployment"
+              onClick={() =>
+                props.onGraduateFile?.({
+                  path: activeTab.path,
+                  name: activeTab.name,
+                  kind: activeTab.format === "script" ? "python" : "notebook",
+                })
+              }
+            >
+              ◩ To Project
             </button>
           )}
           {!genieDisabled && (

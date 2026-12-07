@@ -7,6 +7,8 @@ import { DesktopSettings } from "./DesktopSettings";
 import { AddWorkspaceDialog, RemoveWorkspaceDialog, SigningInDialog } from "./dialogs";
 import { displayName, errorText } from "./lib";
 import { Profiles } from "./Profiles";
+import { GraduateScratchDialog } from "./projects/ProjectDialogs";
+import { ProjectsView } from "./projects/ProjectsView";
 import { ScratchpadQuickSwitch } from "./ScratchpadQuickSwitch";
 import { Splash } from "./Splash";
 import { CloudStatus } from "./status/CloudStatus";
@@ -25,7 +27,7 @@ import { WorkspaceExplorer } from "./workspaces/WorkspaceExplorer";
 import { WorkspacePane } from "./workspaces/WorkspacePane";
 import "./workspaces/workspaces.css";
 
-type AppView = "workspace" | "profiles" | "status" | "settings";
+type AppView = "workspace" | "projects" | "profiles" | "status" | "settings";
 
 type Dialog =
   | { kind: "add" }
@@ -79,6 +81,12 @@ export default function App() {
   const [completion, setCompletion] = useState<Completion | null>(null);
   const [sqlDraft, setSqlDraft] = useState<{ id: string; profile: string; sql: string } | null>(null);
   const [volumeTarget, setVolumeTarget] = useState<{ id: string; profile: string; path: string } | null>(null);
+  const [graduateTarget, setGraduateTarget] = useState<{
+    path: string;
+    name: string;
+    kind: "sql" | "notebook" | "python";
+  } | null>(null);
+  const [projectRequest, setProjectRequest] = useState<{ projectId: string; fileRelPath?: string } | null>(null);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [splash, setSplash] = useState(true);
 
@@ -597,6 +605,7 @@ export default function App() {
                   changeWorkspaceView(ws, "volumes");
                   setVolumeTarget({ id: crypto.randomUUID(), profile: p, path });
                 }}
+                onGraduateFile={(req) => setGraduateTarget(req)}
                 onSwapPanes={swapPanes}
                 onCloseSplit={closeSplit}
                 onFocusPane={() => setFocusedProfile(p)}
@@ -605,8 +614,17 @@ export default function App() {
           })}
         </div>
 
-        <main className="content" hidden={appView === "workspace" && !!primaryWs}>
-          {appView === "settings" ? (
+        <main
+          className={`content${appView === "projects" ? " flush" : ""}`}
+          hidden={appView === "workspace" && !!primaryWs}
+        >
+          {appView === "projects" ? (
+            <ProjectsView
+              workspaces={workspaces}
+              initialRequest={projectRequest}
+              onConsumeRequest={() => setProjectRequest(null)}
+            />
+          ) : appView === "settings" ? (
             <DesktopSettings />
           ) : appView === "status" ? (
             <CloudStatus state={cloudStatus} />
@@ -684,6 +702,19 @@ export default function App() {
         />
       )}
       {dialog?.kind === "signing-in" && <SigningInDialog host={dialog.ws.profile.host} />}
+      {graduateTarget && (
+        <GraduateScratchDialog
+          sourcePath={graduateTarget.path}
+          sourceName={graduateTarget.name}
+          kind={graduateTarget.kind}
+          onClose={() => setGraduateTarget(null)}
+          onGraduated={(projectId, relPath) => {
+            setGraduateTarget(null);
+            setProjectRequest({ projectId, fileRelPath: relPath });
+            setAppView("projects");
+          }}
+        />
+      )}
       {quickSwitchOpen && quickSwitchWs && (
         <ScratchpadQuickSwitch
           profile={quickSwitchWs.profile.name}

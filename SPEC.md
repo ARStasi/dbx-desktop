@@ -82,10 +82,12 @@ It is not a replica of the Databricks web UI. It covers a chosen set of features
 - Native OS notification when a starred job fails
 - No job or pipeline authoring
 
-### 5. Local projects
-Link a local folder to a workspace location.
-- **Git mode:** when the folder is a git repo matched to a Databricks Git folder, one button updates the Git folder to the pushed branch. Shows local branch against workspace branch and any drift. Commit and push stay in the user's own git tools.
-- **Scratch mode:** no git. One-way sync from the local folder to a workspace path, with an optional watch toggle.
+### 5. Local projects, DABs & environment promotion
+Detailed in [PROJECTS_SPEC.md](PROJECTS_SPEC.md). First-class cross-workspace Projects backed by Databricks Asset Bundles (`databricks.yml`) and Git:
+- **Local IDE loop:** Author and run project notebooks, `.sql` files, Lakeflow Jobs, and Lakeflow Pipelines locally against a chosen stage/workspace (with stage variable substitution, catalog/warehouse defaults, and Genie Code CLI), plus one-click graduation from SQL/notebook scratchpads.
+- **Configurable multi-stage pipelines:** User- and team-defined stage topologies mapped to local `~/.databrickscfg` profiles without committing personal profile names.
+- **Mixed delivery & enterprise stage gates:** Per-stage policies supporting direct deploy (`dev`), diff-previewed guarded deploy (`test`), and PR / GitHub Actions stage-gated promotion (`prod`) with GitHub Enterprise support and workflow scaffolding.
+- **Built-in Git & GitHub Enterprise:** Branch management, diff/stage/commit/push/pull, PR creation with attached bundle plans, and live GitHub Actions workflow & approval visibility.
 
 ## Viability checkpoint
 

@@ -5,8 +5,10 @@ import * as AccessService from "./accessservice.js";
 import * as CloudStatusService from "./cloudstatusservice.js";
 import * as DesktopService from "./desktopservice.js";
 import * as GenieService from "./genieservice.js";
+import * as GitService from "./gitservice.js";
 import * as InsightsService from "./insightsservice.js";
 import * as NotebookService from "./notebookservice.js";
+import * as ProjectService from "./projectservice.js";
 import * as SQLService from "./sqlservice.js";
 import * as VolumeService from "./volumeservice.js";
 import * as WorkspaceService from "./workspaceservice.js";
@@ -15,8 +17,10 @@ export {
     CloudStatusService,
     DesktopService,
     GenieService,
+    GitService,
     InsightsService,
     NotebookService,
+    ProjectService,
     SQLService,
     VolumeService,
     WorkspaceService
@@ -36,12 +40,18 @@ export type {
     FileSyncStatus,
     GenieRunRequest,
     GenieRunResponse,
+    GitFolderSyncResult,
+    GraduateResult,
     InsightParams,
     InsightResult,
     LocalUploadPlan,
     NotebookTab,
     NotebookViewState,
     Overview,
+    ProjectDetail,
+    ProjectFileContent,
+    ProjectSummary,
+    PromotionPRResult,
     PushResult,
     QueryTab,
     RecentWorkspaceFile,

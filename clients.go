@@ -29,6 +29,7 @@ type apiClients struct {
 	volumes    *catalog.VolumesAPI
 	files      *files.FilesAPI
 	workspace  *workspace.WorkspaceAPI
+	repos      *workspace.ReposAPI
 	clusters   *compute.ClustersAPI
 }
 
@@ -75,6 +76,7 @@ func (p *clientPool) get(profile string) (*apiClients, error) {
 		volumes:    catalog.NewVolumes(api),
 		files:      files.NewFiles(api),
 		workspace:  workspace.NewWorkspace(api),
+		repos:      workspace.NewRepos(api),
 		clusters:   compute.NewClusters(api),
 	}
 	p.clients[profile] = c
