@@ -11,6 +11,7 @@ import {
 
 export function Profiles(props: {
   workspaces: Workspace[];
+  customGroups?: string[] | null;
   configPath: string;
   cliReady: boolean;
   onAdd: () => void;
@@ -28,7 +29,10 @@ export function Profiles(props: {
   const [bulkGroup, setBulkGroup] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const groups = useMemo(() => collectGroups(props.workspaces), [props.workspaces]);
+  const groups = useMemo(
+    () => collectGroups(props.workspaces, props.customGroups),
+    [props.workspaces, props.customGroups],
+  );
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return props.workspaces;

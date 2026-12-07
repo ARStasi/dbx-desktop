@@ -60,7 +60,7 @@ func TestCleanErr(t *testing.T) {
 func TestSanitizeWorkspaceMeta(t *testing.T) {
 	in := settings.WorkspaceMeta{
 		Nickname:      "  Prod EU  ",
-		Group:         "  Finance  ",
+		Group:         "  Core Datalake / Finance  ",
 		Description:   "  Main EU workspace  ",
 		DefaultVolume: "  main.raw.drop  ",
 		Tags:          []string{" pii ", "PII", "", "critical"},
@@ -84,7 +84,7 @@ func TestSanitizeWorkspaceMeta(t *testing.T) {
 		},
 	}
 	got := sanitizeWorkspaceMeta(in)
-	if got.Nickname != "Prod EU" || got.Group != "Finance" || got.Description != "Main EU workspace" || got.DefaultVolume != "main.raw.drop" {
+	if got.Nickname != "Prod EU" || got.Group != "Core Datalake/Finance" || got.Description != "Main EU workspace" || got.DefaultVolume != "main.raw.drop" {
 		t.Fatalf("strings not trimmed: %+v", got)
 	}
 	if !slices.Equal(got.Tags, []string{"pii", "critical"}) {

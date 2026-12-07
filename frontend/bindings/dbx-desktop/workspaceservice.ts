@@ -36,7 +36,7 @@ export function AddWorkspaceToken(rawHost: string, profile: string, token: strin
 }
 
 /**
- * AssignGroup assigns a group name (or empty string to ungroup) to one or more workspaces.
+ * AssignGroup assigns a group path (or empty string to ungroup) to one or more workspaces.
  */
 export function AssignGroup(profiles: string[] | null, group: string): $CancellablePromise<void> {
     return $Call.ByID(1601179088, profiles, group);
@@ -55,6 +55,21 @@ export function CancelLogin(): $CancellablePromise<void> {
  */
 export function Connect(profile: string): $CancellablePromise<$models.ConnectionInfo> {
     return $Call.ByID(1865042558, profile);
+}
+
+/**
+ * CreateGroup registers a custom group or nested subgroup path (e.g. "Core Datalake/Prod")
+ * with an optional accent color.
+ */
+export function CreateGroup(path: string, color: string): $CancellablePromise<void> {
+    return $Call.ByID(1985283839, path, color);
+}
+
+/**
+ * DeleteGroup removes a custom group and moves any member workspaces up to its parent group (or ungrouped).
+ */
+export function DeleteGroup(path: string): $CancellablePromise<void> {
+    return $Call.ByID(4044524138, path);
 }
 
 /**
@@ -114,6 +129,20 @@ export function RemoveWorkspace(profile: string): $CancellablePromise<void> {
 }
 
 /**
+ * RenameGroup renames a custom group (and its nested subgroups) across all workspaces and prefs.
+ */
+export function RenameGroup(oldPath: string, newPath: string): $CancellablePromise<void> {
+    return $Call.ByID(2719429469, oldPath, newPath);
+}
+
+/**
+ * ReorderGroups persists an explicit display order for custom groups.
+ */
+export function ReorderGroups(paths: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1940444139, paths);
+}
+
+/**
  * ReorderWorkspaces saves explicit manual ordering across workspace profiles.
  */
 export function ReorderWorkspaces(order: string[] | null): $CancellablePromise<void> {
@@ -140,6 +169,13 @@ export function SetActive(profile: string): $CancellablePromise<void> {
  */
 export function SetDefaultProfile(profile: string): $CancellablePromise<void> {
     return $Call.ByID(3969030126, profile);
+}
+
+/**
+ * SetGroupColor sets or clears the accent color for a custom group path.
+ */
+export function SetGroupColor(path: string, color: string): $CancellablePromise<void> {
+    return $Call.ByID(2435421834, path, color);
 }
 
 /**

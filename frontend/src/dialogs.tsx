@@ -42,6 +42,7 @@ export function Modal(props: {
 export function AddWorkspaceDialog(props: {
   cliReady: boolean;
   existingGroups?: string[];
+  initialGroup?: string;
   onClose: () => void;
   onAdded: (profile?: string) => void;
 }) {
@@ -50,9 +51,9 @@ export function AddWorkspaceDialog(props: {
   const [nameEdited, setNameEdited] = useState(false);
   const [method, setMethod] = useState<"oauth" | "token">(props.cliReady ? "oauth" : "token");
   const [token, setToken] = useState("");
-  const [showOrg, setShowOrg] = useState(false);
+  const [showOrg, setShowOrg] = useState(!!props.initialGroup);
   const [nickname, setNickname] = useState("");
-  const [group, setGroup] = useState("");
+  const [group, setGroup] = useState(props.initialGroup ?? "");
   const [environment, setEnvironment] = useState("");
   const [securityLevel, setSecurityLevel] = useState<SecurityLevel>("standard");
   const [busy, setBusy] = useState(false);
@@ -94,6 +95,9 @@ export function AddWorkspaceDialog(props: {
           attributes: Object.keys(attrs).length > 0 ? attrs : null,
           security: securityLevel !== "standard" ? securityPreset(securityLevel) : undefined,
         });
+        if (group.trim()) {
+          await WorkspaceService.CreateGroup(group.trim(), "").catch(() => {});
+        }
       }
       props.onAdded(trimmedName);
     } catch (err) {
@@ -223,7 +227,7 @@ export function AddWorkspaceDialog(props: {
                         id="add-group"
                         className="input"
                         list="add-group-list"
-                        placeholder="e.g. Finance, Customer A"
+                        placeholder="e.g. Core Datalake, Core Datalake/Prod"
                         value={group}
                         onChange={(e) => setGroup(e.target.value)}
                       />

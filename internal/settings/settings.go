@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -76,19 +77,23 @@ type WorkspaceMeta struct {
 // ExplorerPrefs stores how the multi-workspace explorer groups, sorts, and displays workspaces.
 type ExplorerPrefs struct {
 	// GroupBy is "none", "group", "auth", "security", "status", or "attr:<key>".
-	GroupBy         string   `json:"groupBy,omitempty"`
+	GroupBy string `json:"groupBy,omitempty"`
+	// SubGroupBy optionally nests a second grouping level: "", "none", "auth", "security", "status", or "attr:<key>".
+	SubGroupBy string `json:"subGroupBy,omitempty"`
 	// SortBy is "name", "manual", "recent", "host", or "group".
-	SortBy          string   `json:"sortBy,omitempty"`
-	Density         string   `json:"density,omitempty"` // "comfortable" or "compact"
-	ShowHost        bool     `json:"showHost"`
-	ShowStatus      bool     `json:"showStatus"`
-	ShowAuth        bool     `json:"showAuth"`
-	BadgeAttributes []string `json:"badgeAttributes,omitempty"`
-	CollapsedGroups []string `json:"collapsedGroups,omitempty"`
-	CustomGroups    []string `json:"customGroups,omitempty"`
-	OpenWorkspaces  []string `json:"openWorkspaces,omitempty"`
-	SplitProfile    string   `json:"splitProfile,omitempty"`
-	ShowHidden      bool     `json:"showHidden,omitempty"`
+	SortBy          string            `json:"sortBy,omitempty"`
+	Density         string            `json:"density,omitempty"` // "comfortable" or "compact"
+	ShowHost        bool              `json:"showHost"`
+	ShowStatus      bool              `json:"showStatus"`
+	ShowAuth        bool              `json:"showAuth"`
+	BadgeAttributes []string          `json:"badgeAttributes,omitempty"`
+	CollapsedGroups []string          `json:"collapsedGroups,omitempty"`
+	CustomGroups    []string          `json:"customGroups,omitempty"`
+	GroupColors     map[string]string `json:"groupColors,omitempty"`
+	OpenWorkspaces  []string          `json:"openWorkspaces,omitempty"`
+	SplitProfile    string            `json:"splitProfile,omitempty"`
+	ShowHidden      bool              `json:"showHidden,omitempty"`
+	SidebarWidth    int               `json:"sidebarWidth,omitempty"`
 }
 
 // SQLState is what the SQL scratchpad remembers for one profile.
@@ -208,6 +213,369 @@ func (s *Store) SetExplorer(p ExplorerPrefs) error {
 		return err
 	}
 	d.Explorer = &p
+	return s.write(d)
+}
+
+// NormalizeGroupPath cleans a slash-separated group path ("A / B / " -> "A/B").
+func NormalizeGroupPath(raw string) string {
+	parts := strings.Split(raw, "/")
+	clean := make([]string, 0, len(parts))
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			clean = append(clean, p)
+		}
+	}
+	return strings.Join(clean, "/")
+}
+
+// ParentGroupPath returns the parent path of a nested group, or "" for a top-level group.
+func ParentGroupPath(path string) string {
+	norm := NormalizeGroupPath(path)
+	idx := strings.LastIndex(norm, "/")
+	if idx < 0 {
+		return ""
+	}
+	return norm[:idx]
+}
+
+// GroupPathMatches reports whether path is equal to target or a nested descendant of target (case-insensitive).
+func GroupPathMatches(path, target string) bool {
+	p := strings.ToLower(NormalizeGroupPath(path))
+	t := strings.ToLower(NormalizeGroupPath(target))
+	if p == "" || t == "" {
+		return false
+	}
+	return p == t || strings.HasPrefix(p, t+"/")
+}
+
+func replaceGroupPrefix(path, oldPath, newPath string) (string, bool) {
+	norm := NormalizeGroupPath(path)
+	if norm == "" {
+		return "", false
+	}
+	low := strings.ToLower(norm)
+	oldLow := strings.ToLower(oldPath)
+	if low == oldLow {
+		return newPath, true
+	}
+	if strings.HasPrefix(low, oldLow+"/") {
+		return newPath + norm[len(oldPath):], true
+	}
+	return norm, false
+}
+
+func ensureGroupHierarchy(groups []string, path string) []string {
+	norm := NormalizeGroupPath(path)
+	if norm == "" {
+		return groups
+	}
+	seen := make(map[string]bool, len(groups))
+	out := make([]string, 0, len(groups)+2)
+	for _, g := range groups {
+		ng := NormalizeGroupPath(g)
+		if ng == "" {
+			continue
+		}
+		k := strings.ToLower(ng)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, ng)
+	}
+	segs := strings.Split(norm, "/")
+	for i := 1; i <= len(segs); i++ {
+		prefix := strings.Join(segs[:i], "/")
+		k := strings.ToLower(prefix)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, prefix)
+		}
+	}
+	return out
+}
+
+func ensureExplorer(d *data) *ExplorerPrefs {
+	if d.Explorer == nil {
+		def := defaultExplorerPrefs()
+		d.Explorer = &def
+	}
+	return d.Explorer
+}
+
+// CreateGroup registers a custom group (or nested subgroup path) and optional accent color.
+func (s *Store) CreateGroup(path, color string) error {
+	norm := NormalizeGroupPath(path)
+	if norm == "" {
+		return errors.New("group name cannot be empty")
+	}
+	color = strings.TrimSpace(color)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	exp := ensureExplorer(&d)
+	exp.CustomGroups = ensureGroupHierarchy(exp.CustomGroups, norm)
+	if exp.GroupBy == "" || exp.GroupBy == "none" {
+		exp.GroupBy = "group"
+	}
+	if color != "" {
+		if exp.GroupColors == nil {
+			exp.GroupColors = map[string]string{}
+		}
+		setGroupColorMap(exp.GroupColors, norm, color)
+	}
+	return s.write(d)
+}
+
+func setGroupColorMap(colors map[string]string, path, color string) {
+	low := strings.ToLower(path)
+	for k := range colors {
+		if strings.ToLower(NormalizeGroupPath(k)) == low {
+			delete(colors, k)
+		}
+	}
+	if color != "" {
+		colors[path] = color
+	}
+}
+
+// SetGroupColor sets or clears the accent color for a custom group path.
+func (s *Store) SetGroupColor(path, color string) error {
+	norm := NormalizeGroupPath(path)
+	if norm == "" {
+		return errors.New("group name cannot be empty")
+	}
+	color = strings.TrimSpace(color)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	exp := ensureExplorer(&d)
+	if exp.GroupColors == nil && color != "" {
+		exp.GroupColors = map[string]string{}
+	}
+	if exp.GroupColors != nil {
+		setGroupColorMap(exp.GroupColors, norm, color)
+		if len(exp.GroupColors) == 0 {
+			exp.GroupColors = nil
+		}
+	}
+	return s.write(d)
+}
+
+// RenameGroup renames a custom group path across workspaces, custom groups, colors, and collapsed state.
+func (s *Store) RenameGroup(oldPath, newPath string) error {
+	oldNorm := NormalizeGroupPath(oldPath)
+	newNorm := NormalizeGroupPath(newPath)
+	if oldNorm == "" || newNorm == "" {
+		return errors.New("group name cannot be empty")
+	}
+	if strings.HasPrefix(strings.ToLower(newNorm), strings.ToLower(oldNorm)+"/") {
+		return errors.New("cannot move a group inside itself")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+
+	for profile, m := range d.Workspaces {
+		if updated, ok := replaceGroupPrefix(m.Group, oldNorm, newNorm); ok {
+			m.Group = updated
+			d.Workspaces[profile] = m
+		}
+	}
+
+	exp := ensureExplorer(&d)
+	updatedGroups := make([]string, 0, len(exp.CustomGroups)+2)
+	seen := map[string]bool{}
+	addUnique := func(g string) {
+		ng := NormalizeGroupPath(g)
+		if ng == "" {
+			return
+		}
+		k := strings.ToLower(ng)
+		if !seen[k] {
+			seen[k] = true
+			updatedGroups = append(updatedGroups, ng)
+		}
+	}
+
+	replacedAny := false
+	for _, g := range exp.CustomGroups {
+		if updated, ok := replaceGroupPrefix(g, oldNorm, newNorm); ok {
+			replacedAny = true
+			// Ensure parent ancestors of renamed path are registered.
+			segs := strings.Split(updated, "/")
+			for i := 1; i <= len(segs); i++ {
+				addUnique(strings.Join(segs[:i], "/"))
+			}
+		} else {
+			addUnique(g)
+		}
+	}
+	if !replacedAny {
+		segs := strings.Split(newNorm, "/")
+		for i := 1; i <= len(segs); i++ {
+			addUnique(strings.Join(segs[:i], "/"))
+		}
+	}
+	exp.CustomGroups = updatedGroups
+
+	if len(exp.GroupColors) > 0 {
+		nextColors := make(map[string]string, len(exp.GroupColors))
+		for k, v := range exp.GroupColors {
+			if updated, ok := replaceGroupPrefix(k, oldNorm, newNorm); ok {
+				setGroupColorMap(nextColors, updated, v)
+			} else {
+				setGroupColorMap(nextColors, NormalizeGroupPath(k), v)
+			}
+		}
+		exp.GroupColors = nextColors
+	}
+
+	if len(exp.CollapsedGroups) > 0 {
+		oldKey := "group:" + strings.ToLower(oldNorm)
+		newKey := "group:" + strings.ToLower(newNorm)
+		nextCollapsed := make([]string, 0, len(exp.CollapsedGroups))
+		seenCollapsed := map[string]bool{}
+		for _, id := range exp.CollapsedGroups {
+			nextID := id
+			if id == oldKey {
+				nextID = newKey
+			} else if strings.HasPrefix(id, oldKey+"/") {
+				nextID = newKey + id[len(oldKey):]
+			}
+			if !seenCollapsed[nextID] {
+				seenCollapsed[nextID] = true
+				nextCollapsed = append(nextCollapsed, nextID)
+			}
+		}
+		exp.CollapsedGroups = nextCollapsed
+	}
+
+	return s.write(d)
+}
+
+// DeleteGroup removes a group (and its nested subgroups) and moves member workspaces up to the parent group (or ungrouped).
+func (s *Store) DeleteGroup(path string) error {
+	norm := NormalizeGroupPath(path)
+	if norm == "" {
+		return errors.New("group name cannot be empty")
+	}
+	parent := ParentGroupPath(norm)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+
+	for profile, m := range d.Workspaces {
+		if GroupPathMatches(m.Group, norm) {
+			m.Group = parent
+			d.Workspaces[profile] = m
+		}
+	}
+
+	exp := ensureExplorer(&d)
+	if len(exp.CustomGroups) > 0 {
+		kept := make([]string, 0, len(exp.CustomGroups))
+		for _, g := range exp.CustomGroups {
+			if !GroupPathMatches(g, norm) {
+				kept = append(kept, g)
+			}
+		}
+		exp.CustomGroups = kept
+	}
+
+	if len(exp.GroupColors) > 0 {
+		for k := range exp.GroupColors {
+			if GroupPathMatches(k, norm) {
+				delete(exp.GroupColors, k)
+			}
+		}
+		if len(exp.GroupColors) == 0 {
+			exp.GroupColors = nil
+		}
+	}
+
+	if len(exp.CollapsedGroups) > 0 {
+		targetKey := "group:" + strings.ToLower(norm)
+		kept := make([]string, 0, len(exp.CollapsedGroups))
+		for _, id := range exp.CollapsedGroups {
+			if id != targetKey && !strings.HasPrefix(id, targetKey+"/") {
+				kept = append(kept, id)
+			}
+		}
+		exp.CollapsedGroups = kept
+	}
+
+	return s.write(d)
+}
+
+// ReorderGroups persists an explicit ordering for custom groups while preserving any unlisted groups.
+func (s *Store) ReorderGroups(paths []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	exp := ensureExplorer(&d)
+	seen := map[string]bool{}
+	ordered := make([]string, 0, len(paths)+len(exp.CustomGroups))
+	add := func(raw string) {
+		ng := NormalizeGroupPath(raw)
+		if ng == "" {
+			return
+		}
+		k := strings.ToLower(ng)
+		if !seen[k] {
+			seen[k] = true
+			ordered = append(ordered, ng)
+		}
+	}
+	for _, p := range paths {
+		add(p)
+	}
+	for _, g := range exp.CustomGroups {
+		add(g)
+	}
+	exp.CustomGroups = ordered
+	return s.write(d)
+}
+
+// AssignGroup assigns a normalized group path (or "" to ungroup) to one or more workspaces
+// and registers the group hierarchy in ExplorerPrefs.CustomGroups.
+func (s *Store) AssignGroup(profiles []string, group string) error {
+	norm := NormalizeGroupPath(group)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	for _, profile := range profiles {
+		m := d.Workspaces[profile]
+		m.Group = norm
+		d.Workspaces[profile] = m
+	}
+	if norm != "" {
+		exp := ensureExplorer(&d)
+		exp.CustomGroups = ensureGroupHierarchy(exp.CustomGroups, norm)
+	}
 	return s.write(d)
 }
 

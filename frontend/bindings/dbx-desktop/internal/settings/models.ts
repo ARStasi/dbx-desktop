@@ -59,6 +59,11 @@ export interface ExplorerPrefs {
     "groupBy"?: string;
 
     /**
+     * SubGroupBy optionally nests a second grouping level: "", "none", "auth", "security", "status", or "attr:<key>".
+     */
+    "subGroupBy"?: string;
+
+    /**
      * SortBy is "name", "manual", "recent", "host", or "group".
      */
     "sortBy"?: string;
@@ -73,9 +78,11 @@ export interface ExplorerPrefs {
     "badgeAttributes"?: string[] | null;
     "collapsedGroups"?: string[] | null;
     "customGroups"?: string[] | null;
+    "groupColors"?: { [_ in string]?: string } | null;
     "openWorkspaces"?: string[] | null;
     "splitProfile"?: string;
     "showHidden"?: boolean;
+    "sidebarWidth"?: number;
 }
 
 /**

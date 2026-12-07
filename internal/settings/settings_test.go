@@ -257,3 +257,130 @@ func TestExplorerAndRichWorkspaceMeta(t *testing.T) {
 		t.Fatalf("after forget explorer: %+v", gotExp)
 	}
 }
+
+func TestHierarchicalGroupManagement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := New(path)
+
+	if got := NormalizeGroupPath("  Core Datalake / Prod / "); got != "Core Datalake/Prod" {
+		t.Fatalf("NormalizeGroupPath: got %q", got)
+	}
+	if got := ParentGroupPath("Core Datalake/Prod"); got != "Core Datalake" {
+		t.Fatalf("ParentGroupPath: got %q", got)
+	}
+	if got := ParentGroupPath("Core Datalake"); got != "" {
+		t.Fatalf("ParentGroupPath top-level: got %q", got)
+	}
+
+	// Start with flat list mode and create nested groups; GroupBy should auto-switch to "group".
+	if err := s.SetExplorer(ExplorerPrefs{GroupBy: "none", SubGroupBy: "attr:environment", SidebarWidth: 320}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateGroup("Core Datalake / Prod", "#FF3621"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateGroup("Marketing Datalake", "#00A972"); err != nil {
+		t.Fatal(err)
+	}
+
+	exp, err := s.Explorer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.GroupBy != "group" || exp.SubGroupBy != "attr:environment" || exp.SidebarWidth != 320 {
+		t.Fatalf("explorer after create: %+v", exp)
+	}
+	wantGroups := []string{"Core Datalake", "Core Datalake/Prod", "Marketing Datalake"}
+	if !reflect.DeepEqual(exp.CustomGroups, wantGroups) {
+		t.Fatalf("CustomGroups = %v, want %v", exp.CustomGroups, wantGroups)
+	}
+	if exp.GroupColors["Core Datalake/Prod"] != "#FF3621" || exp.GroupColors["Marketing Datalake"] != "#00A972" {
+		t.Fatalf("GroupColors = %v", exp.GroupColors)
+	}
+
+	// Assign workspaces to groups and collapse one.
+	if err := s.AssignGroup([]string{"core-prod"}, "Core Datalake / Prod"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AssignGroup([]string{"core-dev"}, "Core Datalake/Dev"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AssignGroup([]string{"mkt-prod"}, "Marketing Datalake"); err != nil {
+		t.Fatal(err)
+	}
+	exp, _ = s.Explorer()
+	exp.CollapsedGroups = []string{"group:core datalake", "group:core datalake/prod"}
+	if err := s.SetExplorer(exp); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reorder top-level groups.
+	if err := s.ReorderGroups([]string{"Marketing Datalake", "Core Datalake"}); err != nil {
+		t.Fatal(err)
+	}
+	exp, _ = s.Explorer()
+	if exp.CustomGroups[0] != "Marketing Datalake" || exp.CustomGroups[1] != "Core Datalake" {
+		t.Fatalf("ReorderGroups failed: %v", exp.CustomGroups)
+	}
+
+	// Cannot move a group inside itself.
+	if err := s.RenameGroup("Core Datalake", "Core Datalake/Nested"); err == nil {
+		t.Fatal("expected error when renaming group into its own descendant")
+	}
+
+	// Rename parent group -> updates workspaces, subgroups, colors, and collapsed IDs.
+	if err := s.RenameGroup("Core Datalake", "Enterprise Lake"); err != nil {
+		t.Fatal(err)
+	}
+	prodMeta, _ := s.Meta("core-prod")
+	devMeta, _ := s.Meta("core-dev")
+	if prodMeta.Group != "Enterprise Lake/Prod" || devMeta.Group != "Enterprise Lake/Dev" {
+		t.Fatalf("renamed workspace groups: prod=%q dev=%q", prodMeta.Group, devMeta.Group)
+	}
+	exp, _ = s.Explorer()
+	if exp.GroupColors["Enterprise Lake/Prod"] != "#FF3621" {
+		t.Fatalf("renamed group color lost: %v", exp.GroupColors)
+	}
+	if !reflect.DeepEqual(exp.CollapsedGroups, []string{"group:enterprise lake", "group:enterprise lake/prod"}) {
+		t.Fatalf("renamed collapsed groups: %v", exp.CollapsedGroups)
+	}
+
+	// Set and clear group color.
+	if err := s.SetGroupColor("Enterprise Lake/Prod", "#2272B4"); err != nil {
+		t.Fatal(err)
+	}
+	exp, _ = s.Explorer()
+	if exp.GroupColors["Enterprise Lake/Prod"] != "#2272B4" {
+		t.Fatalf("SetGroupColor update failed: %v", exp.GroupColors)
+	}
+	if err := s.SetGroupColor("Enterprise Lake/Prod", ""); err != nil {
+		t.Fatal(err)
+	}
+	exp, _ = s.Explorer()
+	if _, ok := exp.GroupColors["Enterprise Lake/Prod"]; ok {
+		t.Fatalf("SetGroupColor clear failed: %v", exp.GroupColors)
+	}
+
+	// Delete subgroup -> member workspace moves up to parent group, workspace itself is preserved.
+	if err := s.DeleteGroup("Enterprise Lake/Prod"); err != nil {
+		t.Fatal(err)
+	}
+	prodMeta, _ = s.Meta("core-prod")
+	if prodMeta.Group != "Enterprise Lake" {
+		t.Fatalf("after deleting subgroup, expected parent group, got %q", prodMeta.Group)
+	}
+
+	// Delete top-level group -> all descendants ungroup cleanly.
+	if err := s.DeleteGroup("Enterprise Lake"); err != nil {
+		t.Fatal(err)
+	}
+	prodMeta, _ = s.Meta("core-prod")
+	devMeta, _ = s.Meta("core-dev")
+	if prodMeta.Group != "" || devMeta.Group != "" {
+		t.Fatalf("after deleting top-level group, expected ungrouped, got prod=%q dev=%q", prodMeta.Group, devMeta.Group)
+	}
+	exp, _ = s.Explorer()
+	if !reflect.DeepEqual(exp.CustomGroups, []string{"Marketing Datalake"}) {
+		t.Fatalf("remaining custom groups = %v", exp.CustomGroups)
+	}
+}

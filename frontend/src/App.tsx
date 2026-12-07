@@ -30,7 +30,7 @@ import "./workspaces/workspaces.css";
 type AppView = "workspace" | "projects" | "profiles" | "status" | "settings";
 
 type Dialog =
-  | { kind: "add" }
+  | { kind: "add"; initialGroup?: string }
   | { kind: "configure"; ws: Workspace }
   | { kind: "remove"; ws: Workspace }
   | { kind: "signing-in"; ws: Workspace }
@@ -89,6 +89,7 @@ export default function App() {
   const [projectRequest, setProjectRequest] = useState<{ projectId: string; fileRelPath?: string } | null>(null);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [splash, setSplash] = useState(true);
+  const [sidebarWidthPreview, setSidebarWidthPreview] = useState<number | null>(null);
 
   const prefsRef = useRef(explorerPrefs);
   prefsRef.current = explorerPrefs;
@@ -424,14 +425,20 @@ export default function App() {
     reload();
   };
 
+  const effectiveSidebarWidth = sidebarWidthPreview ?? (explorerPrefs.sidebarWidth || 276);
+
   return (
     <div
       className="app multi-ws"
-      style={{ ["--ws" as string]: primaryWs?.meta.color ?? "var(--border)" }}
+      style={{
+        ["--ws" as string]: primaryWs?.meta.color ?? "var(--border)",
+        ["--explorer-w" as string]: `${effectiveSidebarWidth}px`,
+      }}
     >
       <WorkspaceExplorer
         workspaces={workspaces}
         prefs={explorerPrefs}
+        palette={palette}
         primaryProfile={primaryProfile}
         splitProfile={splitWs ? splitWs.profile.name : ""}
         activeAppView={appView}
@@ -439,7 +446,11 @@ export default function App() {
         authEpoch={authEpoch}
         cli={cli}
         cloudStatus={cloudStatus}
-        onUpdatePrefs={updatePrefs}
+        onUpdatePrefs={(patch) => {
+          if (patch.sidebarWidth !== undefined) setSidebarWidthPreview(null);
+          updatePrefs(patch);
+        }}
+        onPreviewSidebarWidth={setSidebarWidthPreview}
         onOpenWorkspace={openWorkspace}
         onOpenTableInSQL={(ws, sql, inSplit) => {
           openWorkspace(ws, "sql", { inSplit });
@@ -452,7 +463,7 @@ export default function App() {
         onToggleExpand={toggleExpandInExplorer}
         onConfigure={(ws) => setDialog({ kind: "configure", ws })}
         onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
-        onAddWorkspace={() => setDialog({ kind: "add" })}
+        onAddWorkspace={(initialGroup) => setDialog({ kind: "add", initialGroup })}
         onOpenAppView={(v) => setAppView(v)}
         onWorkspaceMutated={reload}
       />
@@ -631,6 +642,7 @@ export default function App() {
           ) : appView === "profiles" ? (
             <Profiles
               workspaces={workspaces}
+              customGroups={explorerPrefs.customGroups}
               configPath={status?.configPath ?? ""}
               cliReady={cliReady}
               onAdd={() => setDialog({ kind: "add" })}
@@ -668,6 +680,7 @@ export default function App() {
         <AddWorkspaceDialog
           cliReady={cliReady}
           existingGroups={existingGroups}
+          initialGroup={dialog.initialGroup}
           onClose={() => setDialog(null)}
           onAdded={async (addedProfile) => {
             setDialog(null);

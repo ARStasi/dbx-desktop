@@ -2,18 +2,24 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Workspace } from "../../bindings/dbx-desktop";
 import {
+  buildGroupTree,
+  collectAllGroupIds,
   collectAttributeKeys,
   collectGroups,
+  collectNodeWorkspaces,
   collectTags,
   effectiveSecurity,
   filterCatalogsByVisibility,
   filterWorkspaces,
+  groupLeafName,
   groupWorkspaces,
   inferCloudProvider,
   inlineBadges,
   isSqlBlocked,
   isViewVisible,
   needsSqlConfirm,
+  normalizeGroupPath,
+  parentGroupPath,
   requiresTypedConfirmation,
   securityPreset,
   type WorkspaceConnection,
@@ -175,6 +181,119 @@ describe("workspace classification, filtering, and grouping", () => {
   it("omits the currently grouped attribute from inline badges", () => {
     const badges = inlineBadges(wsList[0], ["environment", "region"], "attr:region");
     assert.deepEqual(badges, [{ key: "environment", value: "prod" }]);
+    const twoLevel = inlineBadges(wsList[0], ["environment", "domain", "region"], "attr:region", "attr:environment");
+    assert.deepEqual(twoLevel, [{ key: "domain", value: "finance" }]);
+  });
+});
+
+describe("hierarchical group tree and multi-datalake organization", () => {
+  const wsList = [
+    makeWs("core-prod", "https://adb-1.azuredatabricks.net", {
+      nickname: "Core Prod",
+      group: "Core Datalake/Prod",
+      attributes: { datalake: "Core", environment: "prod" },
+    }),
+    makeWs("core-dev", "https://adb-2.azuredatabricks.net", {
+      nickname: "Core Dev",
+      group: "Core Datalake/Dev",
+      attributes: { datalake: "Core", environment: "dev" },
+    }),
+    makeWs("mkt-prod", "https://dbc-3.cloud.databricks.com", {
+      nickname: "Marketing Prod",
+      group: "Marketing Datalake",
+      attributes: { datalake: "Marketing", environment: "prod" },
+    }),
+    makeWs("sandbox", "https://dbc-4.cloud.databricks.com", {
+      nickname: "Personal Sandbox",
+    }),
+  ];
+
+  const connections: Record<string, WorkspaceConnection> = {
+    "core-prod": { status: "connected", user: "a@co.com", error: "", checkedAt: 10 },
+    "core-dev": { status: "disconnected", user: "", error: "", checkedAt: 0 },
+    "mkt-prod": { status: "connected", user: "a@co.com", error: "", checkedAt: 10 },
+    sandbox: { status: "disconnected", user: "", error: "", checkedAt: 0 },
+  };
+
+  it("normalizes nested group paths and extracts parent/leaf names", () => {
+    assert.equal(normalizeGroupPath(" Core Datalake / Prod / "), "Core Datalake/Prod");
+    assert.equal(parentGroupPath("Core Datalake/Prod"), "Core Datalake");
+    assert.equal(parentGroupPath("Core Datalake"), "");
+    assert.equal(groupLeafName("Core Datalake/Prod"), "Prod");
+  });
+
+  it("collects ancestor groups alongside nested paths", () => {
+    assert.deepEqual(collectGroups(wsList, ["Empty Lake"]), [
+      "Core Datalake",
+      "Core Datalake/Dev",
+      "Core Datalake/Prod",
+      "Empty Lake",
+      "Marketing Datalake",
+    ]);
+  });
+
+  it("builds a nested custom group tree respecting customGroups order and recursive counts", () => {
+    const tree = buildGroupTree(wsList, {
+      groupBy: "group",
+      sortBy: "name",
+      connections,
+      customGroups: ["Marketing Datalake", "Core Datalake", "Core Datalake/Prod", "Core Datalake/Dev", "Empty Lake"],
+      groupColors: { "Core Datalake": "#2272B4" },
+    });
+
+    assert.deepEqual(
+      tree.map((n) => n.label),
+      ["Marketing Datalake", "Core Datalake", "Empty Lake", "Ungrouped"],
+    );
+
+    const core = tree[1];
+    assert.equal(core.color, "#2272B4");
+    assert.equal(core.totalCount, 2);
+    assert.equal(core.connectedCount, 1);
+    assert.deepEqual(
+      core.children.map((c) => c.label),
+      ["Prod", "Dev"],
+    );
+    assert.equal(core.children[0].fullPath, "Core Datalake/Prod");
+    assert.equal(collectNodeWorkspaces(core).length, 2);
+    assert.ok(collectAllGroupIds(tree).includes("group:core datalake/prod"));
+
+    // hideEmpty prunes empty custom groups when filtering
+    const pruned = buildGroupTree(wsList, {
+      groupBy: "group",
+      sortBy: "name",
+      connections,
+      customGroups: ["Empty Lake", "Core Datalake"],
+      hideEmpty: true,
+    });
+    assert.equal(
+      pruned.some((n) => n.label === "Empty Lake"),
+      false,
+    );
+  });
+
+  it("supports two-level grouping (e.g. Data lake -> Environment) with combined dropPatch", () => {
+    const tree = buildGroupTree(wsList.slice(0, 3), {
+      groupBy: "attr:datalake",
+      subGroupBy: "attr:environment",
+      sortBy: "name",
+      connections,
+    });
+
+    assert.deepEqual(
+      tree.map((n) => n.label),
+      ["Core", "Marketing"],
+    );
+    assert.equal(tree[0].workspaces.length, 0);
+    assert.deepEqual(
+      tree[0].children.map((c) => c.label),
+      ["dev", "prod"],
+    );
+    assert.deepEqual(tree[0].children[1].dropPatch, {
+      attrs: { datalake: "Core", environment: "prod" },
+    });
+    assert.equal(tree[0].totalCount, 2);
+    assert.equal(tree[0].connectedCount, 1);
   });
 });
 

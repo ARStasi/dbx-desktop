@@ -366,7 +366,7 @@ func (s *WorkspaceService) UpdateMeta(profile string, meta settings.WorkspaceMet
 func sanitizeWorkspaceMeta(meta settings.WorkspaceMeta) settings.WorkspaceMeta {
 	meta.Nickname = strings.TrimSpace(meta.Nickname)
 	meta.Description = strings.TrimSpace(meta.Description)
-	meta.Group = strings.TrimSpace(meta.Group)
+	meta.Group = settings.NormalizeGroupPath(meta.Group)
 	meta.DefaultVolume = strings.TrimSpace(meta.DefaultVolume)
 	meta.Color = strings.TrimSpace(meta.Color)
 
@@ -472,9 +472,17 @@ func (s *WorkspaceService) ExplorerPrefs() (settings.ExplorerPrefs, error) {
 // display, and layout preferences.
 func (s *WorkspaceService) SaveExplorerPrefs(prefs settings.ExplorerPrefs) error {
 	prefs.GroupBy = strings.TrimSpace(prefs.GroupBy)
+	prefs.SubGroupBy = strings.TrimSpace(prefs.SubGroupBy)
 	prefs.SortBy = strings.TrimSpace(prefs.SortBy)
 	prefs.Density = strings.TrimSpace(prefs.Density)
 	prefs.SplitProfile = strings.TrimSpace(prefs.SplitProfile)
+	if prefs.SidebarWidth != 0 {
+		if prefs.SidebarWidth < 210 {
+			prefs.SidebarWidth = 210
+		} else if prefs.SidebarWidth > 520 {
+			prefs.SidebarWidth = 520
+		}
+	}
 	return s.store.SetExplorer(prefs)
 }
 
@@ -489,16 +497,35 @@ func (s *WorkspaceService) ReorderWorkspaces(order []string) error {
 	})
 }
 
-// AssignGroup assigns a group name (or empty string to ungroup) to one or more workspaces.
+// AssignGroup assigns a group path (or empty string to ungroup) to one or more workspaces.
 func (s *WorkspaceService) AssignGroup(profiles []string, group string) error {
-	group = strings.TrimSpace(group)
-	return s.store.UpdateAllMeta(func(all map[string]settings.WorkspaceMeta) {
-		for _, profile := range profiles {
-			m := all[profile]
-			m.Group = group
-			all[profile] = m
-		}
-	})
+	return s.store.AssignGroup(profiles, group)
+}
+
+// CreateGroup registers a custom group or nested subgroup path (e.g. "Core Datalake/Prod")
+// with an optional accent color.
+func (s *WorkspaceService) CreateGroup(path, color string) error {
+	return s.store.CreateGroup(path, color)
+}
+
+// RenameGroup renames a custom group (and its nested subgroups) across all workspaces and prefs.
+func (s *WorkspaceService) RenameGroup(oldPath, newPath string) error {
+	return s.store.RenameGroup(oldPath, newPath)
+}
+
+// DeleteGroup removes a custom group and moves any member workspaces up to its parent group (or ungrouped).
+func (s *WorkspaceService) DeleteGroup(path string) error {
+	return s.store.DeleteGroup(path)
+}
+
+// SetGroupColor sets or clears the accent color for a custom group path.
+func (s *WorkspaceService) SetGroupColor(path, color string) error {
+	return s.store.SetGroupColor(path, color)
+}
+
+// ReorderGroups persists an explicit display order for custom groups.
+func (s *WorkspaceService) ReorderGroups(paths []string) error {
+	return s.store.ReorderGroups(paths)
 }
 
 // UpdateWorkspaceToken updates the personal access token stored for an existing profile.

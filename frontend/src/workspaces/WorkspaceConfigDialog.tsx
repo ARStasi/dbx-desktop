@@ -270,6 +270,9 @@ export function WorkspaceConfigDialog(props: {
         visibility,
       };
       await WorkspaceService.UpdateMeta(profile, nextMeta);
+      if (group.trim()) {
+        await WorkspaceService.CreateGroup(group.trim(), "").catch(() => {});
+      }
       props.onSaved();
     } catch (err) {
       setError(errorText(err));
@@ -328,7 +331,7 @@ export function WorkspaceConfigDialog(props: {
                     id="cfg-group"
                     className="input"
                     list="cfg-group-suggestions"
-                    placeholder="e.g. Finance, Customer A, Production"
+                    placeholder="e.g. Core Datalake or Core Datalake/Prod"
                     value={group}
                     onChange={(e) => setGroup(e.target.value)}
                   />
@@ -337,7 +340,7 @@ export function WorkspaceConfigDialog(props: {
                       <option key={g} value={g} />
                     ))}
                   </datalist>
-                  <span className="hint">Organize workspaces into custom folders.</span>
+                  <span className="hint">Use <span className="mono">/</span> to nest subgroups (e.g. <span className="mono">Core Datalake/Prod</span>).</span>
                 </div>
               </div>
 
