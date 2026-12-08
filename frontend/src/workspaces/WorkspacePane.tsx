@@ -2,31 +2,36 @@ import { useEffect, useState } from "react";
 import type { Completion, Workspace } from "../../bindings/dbx-desktop";
 import { useCapabilities } from "../access/useCapabilities";
 import { InsightsView } from "../insights/InsightsView";
-import { displayName, shortHost } from "../lib";
+import { displayName } from "../lib";
 import { NotebookView } from "../notebook/NotebookView";
 import { Overview } from "../Overview";
 import { SqlView } from "../sql/SqlView";
 import { VolumesView } from "../volumes/VolumesView";
 import { connectWorkspace, useWorkspaceConnection } from "./connectionStore";
-import {
-  effectiveSecurity,
-  formatAttributeLabel,
-  inlineBadges,
-  isViewVisible,
-  securityBadgeLabel,
-  type WorkspaceView,
-} from "./model";
+import { effectiveSecurity, isViewVisible, type WorkspaceView } from "./model";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 export interface WorkspacePaneProps {
   workspace: Workspace;
+  workspaces: Workspace[];
   slot: "primary" | "split" | "hidden";
+  otherPaneProfile?: string;
   isSplitActive: boolean;
+  canSplit?: boolean;
+  showSessionBar?: boolean;
+  showHidden?: boolean;
+  sidebarCollapsed?: boolean;
   view: WorkspaceView;
   authEpoch: number;
   completion: Completion | null;
   sqlDraft: { id: string; profile: string; sql: string } | null;
   volumeTarget: { id: string; profile: string; path: string } | null;
   onChangeView: (view: WorkspaceView) => void;
+  onSwitchWorkspace: (ws: Workspace) => void;
+  onOpenInSplit?: (ws: Workspace) => void;
+  onToggleSplit?: () => void;
+  onExpandSidebar?: () => void;
+  onAddWorkspace?: () => void;
   onConfigure: (ws: Workspace) => void;
   onSignIn: (ws: Workspace) => void;
   onOpenSearch: () => void;
@@ -47,8 +52,6 @@ export function WorkspacePane(props: WorkspacePaneProps) {
   const { has } = capabilities;
 
   const sec = effectiveSecurity(ws.meta);
-  const secBadge = securityBadgeLabel(sec, ws.meta.prod);
-  const attrBadges = inlineBadges(ws, null, "none");
 
   const canSQL = isViewVisible(ws, "sql", has);
   const canNotebooks = isViewVisible(ws, "notebooks", has);
@@ -94,24 +97,43 @@ export function WorkspacePane(props: WorkspacePaneProps) {
         if (slot === "split") props.onFocusPane?.();
       }}
     >
-      <header className={`identity${sec.highlightBanner ? " banner-highlight" : ""}`}>
-        <span className="dot" aria-hidden="true" />
-        <div className="who">
-          <strong>{displayName(ws)}</strong>
-          <span className="muted mono">{shortHost(ws.profile.host)}</span>
-          {ws.meta.group && <span className="ws-attr-chip">{ws.meta.group}</span>}
-          {attrBadges.map((b) => (
-            <span key={`${b.key}:${b.value}`} className="ws-attr-chip" title={`${formatAttributeLabel(b.key)}: ${b.value}`}>
-              {b.value}
-            </span>
-          ))}
+      <header
+        className={`identity${sec.highlightBanner ? " banner-highlight" : ""}${!props.showSessionBar ? " is-top" : ""}`}
+      >
+        <div className="ws-identity-left">
+          {slot === "primary" && props.sidebarCollapsed && props.onExpandSidebar && (
+            <button
+              type="button"
+              className="btn small ws-pane-icon-btn"
+              title={`Show sidebar (${isMac ? "⌘B" : "Ctrl+B"})`}
+              aria-label="Show workspace sidebar"
+              onClick={props.onExpandSidebar}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+                <path
+                  d="M9.5 6.5 11.3 8 9.5 9.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          )}
+          <WorkspaceSwitcher
+            workspace={ws}
+            workspaces={props.workspaces}
+            slot={slot === "split" ? "split" : "primary"}
+            otherPaneProfile={props.otherPaneProfile}
+            showHidden={props.showHidden}
+            onSelect={props.onSwitchWorkspace}
+            onOpenInSplit={slot === "primary" ? props.onOpenInSplit : undefined}
+            onConfigure={props.onConfigure}
+            onAddWorkspace={props.onAddWorkspace}
+          />
         </div>
-
-        {secBadge && (
-          <span className={`badge ${sec.readOnly ? "ro" : sec.level === "elevated" ? "warn" : "prod"}`}>
-            {sec.readOnly ? "Read-only" : secBadge === "Prod" ? "Production" : secBadge}
-          </span>
-        )}
 
         <div className="views" role="tablist" aria-label={`${displayName(ws)} views`}>
           <button role="tab" aria-selected={view === "overview"} onClick={() => props.onChangeView("overview")}>
@@ -139,7 +161,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
           )}
         </div>
 
-        <div className="row" style={{ flexWrap: "nowrap", gap: 4 }}>
+        <div className="ws-identity-right">
           {conn.status === "disconnected" && (
             <button
               type="button"
@@ -154,15 +176,26 @@ export function WorkspacePane(props: WorkspacePaneProps) {
             <button
               type="button"
               className="btn small qs-trigger"
-              title={`Search local scratchpads (${isMac ? "Cmd+K" : "Ctrl+K"})`}
+              title={`Quick jump to workspaces & scratchpads (${isMac ? "Cmd+K" : "Ctrl+K"})`}
               onClick={props.onOpenSearch}
             >
-              Search <span className="keys">{isMac ? "⌘K" : "Ctrl+K"}</span>
+              Jump <span className="keys">{isMac ? "⌘K" : "Ctrl+K"}</span>
+            </button>
+          )}
+          {slot === "primary" && props.canSplit && !props.showSessionBar && props.onToggleSplit && (
+            <button
+              type="button"
+              className={`btn small ws-pane-icon-btn${props.isSplitActive ? " active" : ""}`}
+              title={props.isSplitActive ? "Close side-by-side split view" : "Compare two workspaces side-by-side"}
+              aria-label={props.isSplitActive ? "Close split view" : "Split view"}
+              onClick={props.onToggleSplit}
+            >
+              ◫
             </button>
           )}
           <button
             type="button"
-            className="btn small"
+            className="btn small ws-pane-icon-btn"
             title="Configure workspace"
             aria-label={`Configure ${displayName(ws)}`}
             onClick={() => props.onConfigure(ws)}
@@ -173,7 +206,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
             <>
               <button
                 type="button"
-                className="btn small"
+                className="btn small ws-pane-icon-btn"
                 title="Swap left and right workspaces"
                 aria-label="Swap panes"
                 onClick={props.onSwapPanes}
@@ -182,7 +215,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
               </button>
               <button
                 type="button"
-                className="btn small"
+                className="btn small ws-pane-icon-btn"
                 title="Close split pane"
                 aria-label="Close split pane"
                 onClick={props.onCloseSplit}

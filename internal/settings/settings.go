@@ -90,10 +90,14 @@ type ExplorerPrefs struct {
 	CollapsedGroups []string          `json:"collapsedGroups,omitempty"`
 	CustomGroups    []string          `json:"customGroups,omitempty"`
 	GroupColors     map[string]string `json:"groupColors,omitempty"`
-	OpenWorkspaces  []string          `json:"openWorkspaces,omitempty"`
-	SplitProfile    string            `json:"splitProfile,omitempty"`
-	ShowHidden      bool              `json:"showHidden,omitempty"`
-	SidebarWidth    int               `json:"sidebarWidth,omitempty"`
+	OpenWorkspaces   []string          `json:"openWorkspaces,omitempty"`
+	SplitProfile     string            `json:"splitProfile,omitempty"`
+	ShowHidden       bool              `json:"showHidden,omitempty"`
+	SidebarWidth     int               `json:"sidebarWidth,omitempty"`
+	SidebarCollapsed bool              `json:"sidebarCollapsed,omitempty"`
+	ShowSubtree      bool              `json:"showSubtree,omitempty"`
+	ShowDetails      bool              `json:"showDetails,omitempty"`
+	ShowTabs         bool              `json:"showTabs,omitempty"`
 }
 
 // SQLState is what the SQL scratchpad remembers for one profile.

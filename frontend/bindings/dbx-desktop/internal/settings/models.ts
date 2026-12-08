@@ -83,6 +83,10 @@ export interface ExplorerPrefs {
     "splitProfile"?: string;
     "showHidden"?: boolean;
     "sidebarWidth"?: number;
+    "sidebarCollapsed"?: boolean;
+    "showSubtree"?: boolean;
+    "showDetails"?: boolean;
+    "showTabs"?: boolean;
 }
 
 /**

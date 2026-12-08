@@ -1,23 +1,45 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { DesktopService } from "../bindings/dbx-desktop";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { DesktopService, type Workspace } from "../bindings/dbx-desktop";
 import type { File as ScratchFile } from "../bindings/dbx-desktop/internal/queries/models";
 import { Modal } from "./dialogs";
-import { relativeTime } from "./lib";
+import { displayName, relativeTime, shortHost } from "./lib";
+import { useConnections } from "./workspaces/connectionStore";
+import { effectiveSecurity, filterWorkspaces, securityBadgeLabel, sortWorkspaces } from "./workspaces/model";
+
+type QuickKindFilter = "all" | "workspaces" | "sql" | "notebook" | "script";
+
+type QuickEntry =
+  | { kind: "workspace"; ws: Workspace }
+  | { kind: "file"; file: ScratchFile };
 
 export function ScratchpadQuickSwitch(props: {
   profile: string;
   canSQL: boolean;
+  workspaces?: Workspace[];
+  showHidden?: boolean;
   onClose: () => void;
   onSelect: (file: ScratchFile) => void;
+  onSelectWorkspace?: (ws: Workspace, opts?: { inSplit?: boolean }) => void;
 }) {
+  const connections = useConnections();
   const [query, setQuery] = useState("");
   const [allTags, setAllTags] = useState<string[]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [kindFilter, setKindFilter] = useState<"all" | "sql" | "notebook" | "script">("all");
+  const [kindFilter, setKindFilter] = useState<QuickKindFilter>("all");
   const [items, setItems] = useState<ScratchFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const selectableWorkspaces = useMemo(
+    () =>
+      sortWorkspaces(
+        (props.workspaces ?? []).filter((w) => !w.profile.isAccount && (props.showHidden || !w.meta.hidden)),
+        "recent",
+      ),
+    [props.workspaces, props.showHidden],
+  );
+  const hasMultiWorkspaces = selectableWorkspaces.length > 1 && !!props.onSelectWorkspace;
 
   useEffect(() => {
     DesktopService.AllScratchpadTags(props.profile)
@@ -43,57 +65,105 @@ export function ScratchpadQuickSwitch(props: {
     };
   }, [props.profile, query, selectedTags]);
 
-  const visible = items.filter((f) => {
-    const k = f.kind || "sql";
-    if (!props.canSQL && k === "sql") return false;
-    if (kindFilter !== "all" && k !== kindFilter) return false;
-    return true;
-  });
+  const matchedWorkspaces = useMemo(() => {
+    if (!hasMultiWorkspaces) return [];
+    if (selectedTags.length > 0 && kindFilter !== "workspaces") return [];
+    if (kindFilter !== "all" && kindFilter !== "workspaces") return [];
+    const list = query.trim()
+      ? filterWorkspaces(
+          selectableWorkspaces,
+          { query, tag: "", statusFilter: "all", showHidden: !!props.showHidden },
+          connections,
+        )
+      : selectableWorkspaces;
+    // In "all" with empty query, keep workspaces concise so scratchpads stay visible too.
+    if (kindFilter === "all" && !query.trim()) {
+      return list.slice(0, 5);
+    }
+    return list;
+  }, [hasMultiWorkspaces, selectedTags.length, kindFilter, query, selectableWorkspaces, props.showHidden, connections]);
+
+  const visibleFiles = useMemo(() => {
+    if (kindFilter === "workspaces") return [];
+    return items.filter((f) => {
+      const k = f.kind || "sql";
+      if (!props.canSQL && k === "sql") return false;
+      if (kindFilter !== "all" && k !== kindFilter) return false;
+      return true;
+    });
+  }, [items, kindFilter, props.canSQL]);
+
+  const entries = useMemo<QuickEntry[]>(() => {
+    const out: QuickEntry[] = [];
+    for (const ws of matchedWorkspaces) out.push({ kind: "workspace", ws });
+    for (const file of visibleFiles) out.push({ kind: "file", file });
+    return out;
+  }, [matchedWorkspaces, visibleFiles]);
 
   useEffect(() => {
-    if (cursor >= visible.length) setCursor(Math.max(0, visible.length - 1));
-  }, [visible.length, cursor]);
+    if (cursor >= entries.length) setCursor(Math.max(0, entries.length - 1));
+  }, [entries.length, cursor]);
+
+  const activateEntry = (entry: QuickEntry, inSplit = false) => {
+    if (entry.kind === "workspace") {
+      props.onSelectWorkspace?.(entry.ws, { inSplit });
+    } else {
+      props.onSelect(entry.file);
+    }
+  };
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (visible.length > 0) setCursor((c) => (c + 1) % visible.length);
+      if (entries.length > 0) setCursor((c) => (c + 1) % entries.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (visible.length > 0) setCursor((c) => (c - 1 + visible.length) % visible.length);
-    } else if (e.key === "Enter" && visible[cursor]) {
+      if (entries.length > 0) setCursor((c) => (c - 1 + entries.length) % entries.length);
+    } else if (e.key === "Enter" && entries[cursor]) {
       e.preventDefault();
-      props.onSelect(visible[cursor]);
+      activateEntry(entries[cursor], e.shiftKey);
     }
   };
 
+  const filterTabs: { id: QuickKindFilter; label: string }[] = [
+    { id: "all", label: "All" },
+    ...(hasMultiWorkspaces ? [{ id: "workspaces" as const, label: "Workspaces" }] : []),
+    ...(props.canSQL ? [{ id: "sql" as const, label: "SQL" }] : []),
+    { id: "notebook", label: "Notebooks" },
+    { id: "script", label: "Scripts" },
+  ];
+
   return (
-    <Modal title="Search scratchpads" onClose={props.onClose}>
+    <Modal title={hasMultiWorkspaces ? "Quick jump" : "Search scratchpads"} onClose={props.onClose}>
       <div className="dialog-body quick-switch" onKeyDown={onKeyDown}>
         <input
           ref={inputRef}
           type="search"
           className="input"
           autoFocus
-          placeholder="Search SQL queries, Python scripts, notebooks, tags, or code…"
-          aria-label="Search scratchpads"
+          placeholder={
+            hasMultiWorkspaces
+              ? "Jump to a workspace, SQL query, notebook, or script…"
+              : "Search SQL queries, Python scripts, notebooks, tags, or code…"
+          }
+          aria-label={hasMultiWorkspaces ? "Quick jump" : "Search scratchpads"}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className="qs-filters">
           <div className="scratch-kind-tabs" role="group" aria-label="Filter by type">
-            {(props.canSQL ? (["all", "sql", "notebook", "script"] as const) : (["all", "notebook", "script"] as const)).map((k) => (
+            {filterTabs.map((t) => (
               <button
-                key={k}
+                key={t.id}
                 type="button"
-                className={`tag-pill${kindFilter === k ? " active" : ""}`}
-                onClick={() => setKindFilter(k)}
+                className={`tag-pill${kindFilter === t.id ? " active" : ""}`}
+                onClick={() => setKindFilter(t.id)}
               >
-                {k === "all" ? "All" : k === "sql" ? "SQL" : k === "notebook" ? "Notebooks" : "Scripts"}
+                {t.label}
               </button>
             ))}
           </div>
-          {allTags.length > 0 && (
+          {allTags.length > 0 && kindFilter !== "workspaces" && (
             <div className="scratch-tags">
               {allTags.map((t) => {
                 const on = selectedTags.includes(t);
@@ -116,23 +186,70 @@ export function ScratchpadQuickSwitch(props: {
         </div>
 
         <div className="qs-list-wrap">
-          {loading ? (
+          {loading && matchedWorkspaces.length === 0 ? (
             <div className="tree-note">Searching…</div>
-          ) : visible.length === 0 ? (
-            <div className="tree-note">No matching scratchpads found.</div>
+          ) : entries.length === 0 ? (
+            <div className="tree-note">No matching results found.</div>
           ) : (
-            <ul className="qs-list" role="listbox" aria-label="Scratchpad matches">
-              {visible.map((f, idx) => {
+            <ul className="qs-list" role="listbox" aria-label="Quick jump matches">
+              {entries.map((entry, idx) => {
+                const isFirstFileAfterWs =
+                  entry.kind === "file" && idx > 0 && entries[idx - 1].kind === "workspace";
+                const isFirstWs = entry.kind === "workspace" && idx === 0 && visibleFiles.length > 0;
+
+                if (entry.kind === "workspace") {
+                  const ws = entry.ws;
+                  const p = ws.profile.name;
+                  const isCurrent = p === props.profile;
+                  const sec = effectiveSecurity(ws.meta);
+                  const secBadge = securityBadgeLabel(sec, ws.meta.prod);
+                  const conn = connections[p];
+                  return (
+                    <li key={`ws:${p}`} role="option" aria-selected={idx === cursor}>
+                      {isFirstWs && <div className="qs-group-label">Workspaces</div>}
+                      <button
+                        type="button"
+                        className={`qs-item${idx === cursor ? " active" : ""}`}
+                        onMouseEnter={() => setCursor(idx)}
+                        onClick={(e) => activateEntry(entry, e.shiftKey)}
+                      >
+                        <span className="scratch-row-top">
+                          <span
+                            className="dot"
+                            style={{ ["--dot" as string]: ws.meta.color || "var(--border)" }}
+                            aria-hidden="true"
+                          />
+                          <span className="tree-name">{displayName(ws)}</span>
+                          {secBadge && (
+                            <span
+                              className={`badge ${sec.readOnly ? "ro" : sec.level === "elevated" ? "warn" : "prod"}`}
+                            >
+                              {sec.readOnly ? "RO" : secBadge}
+                            </span>
+                          )}
+                          {isCurrent && <span className="qs-current-tag">Current</span>}
+                          <span className="tree-hint">
+                            {ws.meta.group || shortHost(ws.profile.host)}
+                            {conn?.status === "connected" ? " · Live" : ""}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                }
+
+                const f = entry.file;
                 const kind = f.kind || "sql";
                 const label = kind === "sql" ? "SQL" : kind === "script" ? "PY" : "NB";
                 const tags = f.tags ?? [];
                 return (
-                  <li key={f.path} role="option" aria-selected={idx === cursor}>
+                  <li key={`f:${f.path}`} role="option" aria-selected={idx === cursor}>
+                    {isFirstFileAfterWs && <div className="qs-group-label">Scratchpads</div>}
                     <button
                       type="button"
                       className={`qs-item${idx === cursor ? " active" : ""}`}
                       onMouseEnter={() => setCursor(idx)}
-                      onClick={() => props.onSelect(f)}
+                      onClick={() => activateEntry(entry)}
                     >
                       <span className="scratch-row-top">
                         <span className={`kind-pill kind-${kind}`}>{label}</span>
@@ -158,7 +275,9 @@ export function ScratchpadQuickSwitch(props: {
         </div>
       </div>
       <div className="dialog-foot">
-        <span className="muted qs-hint">↑↓ to navigate · Enter to open · Esc to close</span>
+        <span className="muted qs-hint">
+          ↑↓ navigate · Enter open{hasMultiWorkspaces ? " · Shift+Enter split" : ""} · Esc close
+        </span>
         <span className="toolbar-gap" />
         <button type="button" className="btn" onClick={props.onClose}>
           Close

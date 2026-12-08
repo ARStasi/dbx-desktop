@@ -181,7 +181,7 @@ func TestExplorerAndRichWorkspaceMeta(t *testing.T) {
 	s := New(path)
 
 	def, err := s.Explorer()
-	if err != nil || def.GroupBy != "group" || def.SortBy != "name" || def.Density != "comfortable" || !def.ShowHost || !def.ShowStatus {
+	if err != nil || def.GroupBy != "group" || def.SortBy != "name" || def.Density != "comfortable" || !def.ShowHost || !def.ShowStatus || def.SidebarCollapsed || def.ShowSubtree || def.ShowDetails || def.ShowTabs {
 		t.Fatalf("defaults: %+v %v", def, err)
 	}
 
@@ -232,13 +232,17 @@ func TestExplorerAndRichWorkspaceMeta(t *testing.T) {
 	}
 
 	exp := ExplorerPrefs{
-		GroupBy:        "attr:region",
-		SortBy:         "recent",
-		Density:        "compact",
-		ShowHost:       false,
-		ShowStatus:     true,
-		OpenWorkspaces: []string{"eu-fin", "dev"},
-		SplitProfile:   "eu-fin",
+		GroupBy:          "attr:region",
+		SortBy:           "recent",
+		Density:          "compact",
+		ShowHost:         false,
+		ShowStatus:       true,
+		OpenWorkspaces:   []string{"eu-fin", "dev"},
+		SplitProfile:     "eu-fin",
+		SidebarCollapsed: true,
+		ShowSubtree:      true,
+		ShowDetails:      true,
+		ShowTabs:         true,
 	}
 	if err := s.SetExplorer(exp); err != nil {
 		t.Fatal(err)

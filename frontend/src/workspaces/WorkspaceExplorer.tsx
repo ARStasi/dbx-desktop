@@ -33,6 +33,8 @@ import {
   normalizeGroupPath,
   parentGroupPath,
   securityBadgeLabel,
+  shouldShowExplorerSearch,
+  DEFAULT_SIDEBAR_WIDTH,
   type WorkspaceConnection,
   type WorkspaceDropPatch,
   type WorkspaceGroupNode,
@@ -52,6 +54,7 @@ export interface WorkspaceExplorerProps {
   cloudStatus: CloudStatusState;
   onUpdatePrefs: (patch: Partial<ExplorerPrefs>) => void;
   onPreviewSidebarWidth?: (width: number) => void;
+  onCollapseSidebar: () => void;
   onOpenWorkspace: (ws: Workspace, view?: WorkspaceView, opts?: { inSplit?: boolean }) => void;
   onOpenTableInSQL: (ws: Workspace, sql: string, inSplit?: boolean) => void;
   onOpenVolumePath: (ws: Workspace, volumePath: string, inSplit?: boolean) => void;
@@ -237,6 +240,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "connected" | "pinned">("all");
   const [selectedTag, setSelectedTag] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
 
   // Inline group creation bar state (supports top-level groups, subgroups, and optional auto-assign)
@@ -250,9 +254,6 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   // Inline group rename state
   const [renamingGroupPath, setRenamingGroupPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
-
-  // Popover quick group create
-  const [popGroupName, setPopGroupName] = useState("");
 
   // Floating context menu for group headers and workspace rows
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
@@ -425,14 +426,6 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     setCreateGroupState(null);
     setNewGroupName("");
     setNewGroupColor("");
-    props.onWorkspaceMutated();
-  };
-
-  const handlePopoverAddGroup = async () => {
-    const clean = normalizeGroupPath(popGroupName);
-    if (!clean) return;
-    await WorkspaceService.CreateGroup(clean, "");
-    setPopGroupName("");
     props.onWorkspaceMutated();
   };
 
@@ -650,12 +643,12 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   const startResize = (e: ReactMouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = navRef.current?.getBoundingClientRect().width || props.prefs.sidebarWidth || 276;
+    const startW = navRef.current?.getBoundingClientRect().width || props.prefs.sidebarWidth || DEFAULT_SIDEBAR_WIDTH;
     let latestW = Math.round(startW);
     setResizing(true);
 
     const onMove = (ev: MouseEvent) => {
-      latestW = Math.min(520, Math.max(210, Math.round(startW + (ev.clientX - startX))));
+      latestW = Math.min(480, Math.max(200, Math.round(startW + (ev.clientX - startX))));
       props.onPreviewSidebarWidth?.(latestW);
     };
     const onUp = () => {
@@ -669,8 +662,8 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   };
 
   const resetSidebarWidth = () => {
-    props.onPreviewSidebarWidth?.(276);
-    props.onUpdatePrefs({ sidebarWidth: 276 });
+    props.onPreviewSidebarWidth?.(DEFAULT_SIDEBAR_WIDTH);
+    props.onUpdatePrefs({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH });
   };
 
   const statusTitle = (conn: WorkspaceConnection | undefined, ws: Workspace): string => {
@@ -768,15 +761,17 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         }}
       >
         <div className="exp-ws-row" onContextMenu={(e) => openWorkspaceContextMenu(e, ws)}>
-          <button
-            type="button"
-            className="exp-expand-btn"
-            aria-label={expanded ? `Collapse ${displayName(ws)}` : `Expand ${displayName(ws)}`}
-            aria-expanded={expanded}
-            onClick={() => props.onToggleExpand(ws)}
-          >
-            {expanded ? "▾" : "▸"}
-          </button>
+          {props.prefs.showSubtree && (
+            <button
+              type="button"
+              className="exp-expand-btn"
+              aria-label={expanded ? `Collapse ${displayName(ws)}` : `Expand ${displayName(ws)}`}
+              aria-expanded={expanded}
+              onClick={() => props.onToggleExpand(ws)}
+            >
+              {expanded ? "▾" : "▸"}
+            </button>
+          )}
 
           <button
             type="button"
@@ -785,10 +780,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
             title={`${displayName(ws)} — ${shortHost(ws.profile.host)} (${statusTitle(conn, ws)})`}
             onClick={(e) => props.onOpenWorkspace(ws, undefined, { inSplit: e.shiftKey })}
           >
-            <span className="exp-dot-wrap" title={statusTitle(conn, ws)}>
-              <span className="dot" style={{ ["--dot" as string]: ws.meta.color }} aria-hidden="true" />
-              {props.prefs.showStatus && <span className={`exp-status-pip ${status}`} aria-hidden="true" />}
-            </span>
+            <span className="dot" style={{ ["--dot" as string]: ws.meta.color }} aria-hidden="true" />
 
             <span className="exp-ws-text">
               <span className="exp-ws-line1">
@@ -801,12 +793,20 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                 {isSplit && <span className="exp-pane-tag">Split</span>}
                 {secBadge && (
                   <span className={`badge ${sec.readOnly ? "ro" : sec.level === "elevated" ? "warn" : "prod"}`}>
-                    {secBadge}
+                    {sec.readOnly ? "RO" : secBadge}
                   </span>
+                )}
+                {props.prefs.showStatus && status !== "disconnected" && (
+                  <span
+                    className={`exp-live-dot ${status}`}
+                    title={statusTitle(conn, ws)}
+                    aria-label={statusTitle(conn, ws)}
+                  />
                 )}
               </span>
 
-              {props.prefs.density !== "compact" &&
+              {props.prefs.showDetails &&
+                props.prefs.density !== "compact" &&
                 (props.prefs.showHost || badges.length > 0 || props.prefs.showAuth) && (
                   <span className="exp-ws-line2">
                     {props.prefs.showHost && <span className="exp-host mono">{shortHost(ws.profile.host)}</span>}
@@ -837,32 +837,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
             <button
               type="button"
               className="exp-row-btn"
-              title="Open side-by-side in split view"
-              aria-label={`Open ${displayName(ws)} in split view`}
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onOpenWorkspace(ws, undefined, { inSplit: true });
-              }}
-            >
-              ◫
-            </button>
-            <button
-              type="button"
-              className="exp-row-btn"
-              title={status === "connected" ? "Disconnect" : "Connect"}
-              aria-label={status === "connected" ? `Disconnect ${displayName(ws)}` : `Connect ${displayName(ws)}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (status === "connected") disconnectWorkspace(profile);
-                else connectWorkspace(profile, true);
-              }}
-            >
-              {status === "connected" ? "●" : "○"}
-            </button>
-            <button
-              type="button"
-              className="exp-row-btn"
-              title="Move to group, pin, or configure"
+              title="Workspace actions"
               aria-label={`More actions for ${displayName(ws)}`}
               onClick={(e) => openWorkspaceContextMenu(e, ws)}
             >
@@ -871,7 +846,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
           </div>
         </div>
 
-        {expanded && (
+        {props.prefs.showSubtree && expanded && (
           <div className="exp-subtree">
             {(status === "expired" || status === "error") && (
               <div className="exp-conn-alert">
@@ -976,8 +951,6 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     const canDropHere =
       (dragPayload?.kind === "workspace" && acceptsWorkspaceDrop) || acceptsGroupDrop;
 
-    const allConnectedInGroup = node.totalCount > 0 && node.connectedCount === node.totalCount;
-
     return (
       <div
         key={node.id}
@@ -1077,26 +1050,10 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                     className="exp-group-count"
                     title={`${node.connectedCount} of ${node.totalCount} connected`}
                   >
-                    {node.connectedCount > 0 ? `${node.connectedCount}/` : ""}
                     {node.totalCount}
                   </span>
                 </button>
                 <div className="exp-group-actions">
-                  {node.totalCount > 0 && (
-                    <button
-                      type="button"
-                      className="exp-row-btn"
-                      title={allConnectedInGroup ? `Disconnect all in ${node.label}` : `Connect all in ${node.label}`}
-                      aria-label={allConnectedInGroup ? `Disconnect all in ${node.label}` : `Connect all in ${node.label}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (allConnectedInGroup) handleDisconnectGroup(node);
-                        else handleConnectGroup(node);
-                      }}
-                    >
-                      {allConnectedInGroup ? "●" : "○"}
-                    </button>
-                  )}
                   {(node.isCustom || node.isUngrouped || node.totalCount > 0) && (
                     <button
                       type="button"
@@ -1136,6 +1093,10 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     ? props.palette
     : ["#FF3621", "#00A972", "#2272B4", "#FFAB00", "#8C5CD9", "#0FA3B1", "#E05C9C", "#7A8B93"];
 
+  const isMac = navigator.userAgent.includes("Mac");
+  const showSearch = shouldShowExplorerSearch(selectable.length, hasActiveFilter || filtersOpen);
+  const showFilterPills = filtersOpen || statusFilter !== "all" || !!selectedTag;
+
   return (
     <nav
       ref={navRef}
@@ -1145,56 +1106,28 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
       <div className="exp-head">
         <div className="exp-head-title">
           <span className="rail-title">Workspaces</span>
-          {visibleCount > 0 && (
-            <span className="exp-count" title={`${connectedCount} of ${visibleCount} connected`}>
-              {connectedCount}/{visibleCount}
+          {visibleCount > 1 && (
+            <span className="exp-count-quiet" title={`${connectedCount} of ${visibleCount} connected`}>
+              {visibleCount}
             </span>
           )}
         </div>
         <div className="exp-head-actions">
           <button
             type="button"
-            className={`exp-icon-btn${createGroupState ? " active" : ""}`}
-            title="New group or subfolder"
-            aria-label="New group"
-            onClick={() => (createGroupState ? setCreateGroupState(null) : openCreateGroup(""))}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3.1l1.4 1.5h5.1A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinejoin="round"
-              />
-              <path d="M8 6.8v4M6 8.8h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            </svg>
-          </button>
-          {allGroupIds.length > 0 && (
-            <button
-              type="button"
-              className="exp-icon-btn"
-              title={allCollapsed ? "Expand all groups" : "Collapse all groups"}
-              aria-label={allCollapsed ? "Expand all groups" : "Collapse all groups"}
-              onClick={toggleCollapseAll}
-            >
-              {allCollapsed ? "⊞" : "⊟"}
-            </button>
-          )}
-          <button
-            type="button"
             className="exp-icon-btn"
-            title="Connect all auto-connect workspaces"
-            aria-label="Connect all workspaces"
-            onClick={handleConnectAll}
+            title="Add workspace"
+            aria-label="Add workspace"
+            onClick={() => props.onAddWorkspace()}
           >
-            ↻
+            ＋
           </button>
           <div className="exp-pop-wrap" ref={popRef}>
             <button
               type="button"
               className={`exp-icon-btn${customizeOpen ? " active" : ""}`}
-              title="Customize grouping, sorting, and display"
-              aria-label="Customize explorer view"
+              title="View & organize workspaces"
+              aria-label="View and organize workspaces"
               aria-expanded={customizeOpen}
               onClick={() => setCustomizeOpen((o) => !o)}
             >
@@ -1211,7 +1144,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
               </svg>
             </button>
             {customizeOpen && (
-              <div className="exp-popover" role="dialog" aria-label="Explorer display options">
+              <div className="exp-popover" role="dialog" aria-label="Explorer view options">
                 <div className="exp-pop-section">
                   <label htmlFor="exp-groupby">Group by</label>
                   <select
@@ -1242,35 +1175,6 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                   </select>
                 </div>
 
-                {groupBy !== "none" && (
-                  <div className="exp-pop-section">
-                    <label htmlFor="exp-subgroup">Then sub-group by</label>
-                    <select
-                      id="exp-subgroup"
-                      className="exp-select"
-                      value={subGroupBy}
-                      onChange={(e) => props.onUpdatePrefs({ subGroupBy: e.target.value })}
-                    >
-                      <option value="">None</option>
-                      {groupBy !== "group" && <option value="group">Custom group</option>}
-                      {groupBy !== "status" && <option value="status">Connection status</option>}
-                      {groupBy !== "security" && <option value="security">Security level</option>}
-                      {groupBy !== "auth" && <option value="auth">Authentication method</option>}
-                      {attrKeys.filter((k) => `attr:${k}` !== groupBy).length > 0 && (
-                        <optgroup label="Classification attributes">
-                          {attrKeys
-                            .filter((k) => `attr:${k}` !== groupBy)
-                            .map((k) => (
-                              <option key={k} value={`attr:${k}`}>
-                                {formatAttributeLabel(k)}
-                              </option>
-                            ))}
-                        </optgroup>
-                      )}
-                    </select>
-                  </div>
-                )}
-
                 <div className="exp-pop-section">
                   <label htmlFor="exp-sortby">Sort by</label>
                   <select
@@ -1287,116 +1191,212 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                 </div>
 
                 <div className="exp-pop-section">
-                  <span className="exp-pop-label">Density</span>
-                  <div className="exp-seg">
-                    <button
-                      type="button"
-                      className={props.prefs.density !== "compact" ? "active" : ""}
-                      onClick={() => props.onUpdatePrefs({ density: "comfortable" })}
-                    >
-                      Comfortable
-                    </button>
-                    <button
-                      type="button"
-                      className={props.prefs.density === "compact" ? "active" : ""}
-                      onClick={() => props.onUpdatePrefs({ density: "compact" })}
-                    >
-                      Compact
-                    </button>
-                  </div>
-                </div>
-
-                <div className="exp-pop-section">
-                  <span className="exp-pop-label">Display fields</span>
+                  <span className="exp-pop-label">Layout</span>
                   <label className="exp-toggle">
                     <input
                       type="checkbox"
-                      checked={props.prefs.showHost}
-                      onChange={(e) => props.onUpdatePrefs({ showHost: e.target.checked })}
+                      checked={!!props.prefs.showDetails}
+                      onChange={(e) => props.onUpdatePrefs({ showDetails: e.target.checked })}
                     />
-                    <span>Show host URL</span>
+                    <span>Show host &amp; details on rows</span>
                   </label>
                   <label className="exp-toggle">
                     <input
                       type="checkbox"
-                      checked={props.prefs.showStatus}
-                      onChange={(e) => props.onUpdatePrefs({ showStatus: e.target.checked })}
+                      checked={!!props.prefs.showSubtree}
+                      onChange={(e) => props.onUpdatePrefs({ showSubtree: e.target.checked })}
                     />
-                    <span>Show connection status</span>
+                    <span>Expandable workspace tree</span>
                   </label>
                   <label className="exp-toggle">
                     <input
                       type="checkbox"
-                      checked={props.prefs.showAuth}
-                      onChange={(e) => props.onUpdatePrefs({ showAuth: e.target.checked })}
+                      checked={!!props.prefs.showTabs}
+                      onChange={(e) => props.onUpdatePrefs({ showTabs: e.target.checked })}
                     />
-                    <span>Show auth method</span>
-                  </label>
-                  <label className="exp-toggle">
-                    <input
-                      type="checkbox"
-                      checked={!!props.prefs.showHidden}
-                      onChange={(e) => props.onUpdatePrefs({ showHidden: e.target.checked })}
-                    />
-                    <span>Show hidden workspaces</span>
+                    <span>Show open workspace tabs</span>
                   </label>
                 </div>
 
-                {attrKeys.length > 0 && (
-                  <div className="exp-pop-section">
-                    <span className="exp-pop-label">Inline attribute badges</span>
-                    <div className="exp-pill-wrap">
-                      {attrKeys.map((k) => {
-                        const on = (props.prefs.badgeAttributes ?? []).includes(k);
-                        return (
-                          <button
-                            key={k}
-                            type="button"
-                            className={`exp-mini-pill${on ? " active" : ""}`}
-                            onClick={() => toggleBadgeAttr(k)}
-                          >
-                            {formatAttributeLabel(k)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="exp-pop-section">
-                  <span className="exp-pop-label">New custom group</span>
-                  <div className="exp-group-add">
-                    <input
-                      className="exp-mini-input"
-                      placeholder="e.g. Core Lake/Prod"
-                      value={popGroupName}
-                      onChange={(e) => setPopGroupName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handlePopoverAddGroup();
-                        }
+                <div className="exp-pop-actions">
+                  <button
+                    type="button"
+                    className="exp-mini-btn"
+                    onClick={() => {
+                      setCustomizeOpen(false);
+                      openCreateGroup("");
+                    }}
+                  >
+                    + New group
+                  </button>
+                  {allGroupIds.length > 0 && (
+                    <button
+                      type="button"
+                      className="exp-mini-btn"
+                      onClick={() => {
+                        toggleCollapseAll();
+                        setCustomizeOpen(false);
                       }}
-                    />
-                    <button type="button" className="exp-mini-btn" onClick={handlePopoverAddGroup}>
-                      Add
+                    >
+                      {allCollapsed ? "Expand all" : "Collapse all"}
                     </button>
-                  </div>
-                  <div className="exp-pop-hint">
-                    Use <span className="mono">/</span> for subgroups (e.g. <span className="mono">Core Lake/Prod</span>). Drag workspaces or right-click to organize.
-                  </div>
+                  )}
+                  {selectable.length > 0 && (
+                    <button
+                      type="button"
+                      className="exp-mini-btn"
+                      onClick={() => {
+                        handleConnectAll();
+                        setCustomizeOpen(false);
+                      }}
+                    >
+                      Connect all
+                    </button>
+                  )}
                 </div>
+
+                <details className="exp-pop-more">
+                  <summary>More options</summary>
+                  <div className="exp-pop-more-body">
+                    {groupBy !== "none" && (
+                      <div className="exp-pop-section">
+                        <label htmlFor="exp-subgroup">Sub-group by</label>
+                        <select
+                          id="exp-subgroup"
+                          className="exp-select"
+                          value={subGroupBy}
+                          onChange={(e) => props.onUpdatePrefs({ subGroupBy: e.target.value })}
+                        >
+                          <option value="">None</option>
+                          {groupBy !== "group" && <option value="group">Custom group</option>}
+                          {groupBy !== "status" && <option value="status">Connection status</option>}
+                          {groupBy !== "security" && <option value="security">Security level</option>}
+                          {groupBy !== "auth" && <option value="auth">Authentication method</option>}
+                          {attrKeys.filter((k) => `attr:${k}` !== groupBy).length > 0 && (
+                            <optgroup label="Classification attributes">
+                              {attrKeys
+                                .filter((k) => `attr:${k}` !== groupBy)
+                                .map((k) => (
+                                  <option key={k} value={`attr:${k}`}>
+                                    {formatAttributeLabel(k)}
+                                  </option>
+                                ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="exp-pop-section">
+                      <span className="exp-pop-label">Density</span>
+                      <div className="exp-seg">
+                        <button
+                          type="button"
+                          className={props.prefs.density !== "compact" ? "active" : ""}
+                          onClick={() => props.onUpdatePrefs({ density: "comfortable" })}
+                        >
+                          Comfortable
+                        </button>
+                        <button
+                          type="button"
+                          className={props.prefs.density === "compact" ? "active" : ""}
+                          onClick={() => props.onUpdatePrefs({ density: "compact" })}
+                        >
+                          Compact
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="exp-pop-section">
+                      <label className="exp-toggle">
+                        <input
+                          type="checkbox"
+                          checked={props.prefs.showHost}
+                          onChange={(e) =>
+                            props.onUpdatePrefs({
+                              showHost: e.target.checked,
+                              ...(e.target.checked ? { showDetails: true } : {}),
+                            })
+                          }
+                        />
+                        <span>Show host URL</span>
+                      </label>
+                      <label className="exp-toggle">
+                        <input
+                          type="checkbox"
+                          checked={props.prefs.showStatus}
+                          onChange={(e) => props.onUpdatePrefs({ showStatus: e.target.checked })}
+                        />
+                        <span>Show connection status</span>
+                      </label>
+                      <label className="exp-toggle">
+                        <input
+                          type="checkbox"
+                          checked={props.prefs.showAuth}
+                          onChange={(e) =>
+                            props.onUpdatePrefs({
+                              showAuth: e.target.checked,
+                              ...(e.target.checked ? { showDetails: true } : {}),
+                            })
+                          }
+                        />
+                        <span>Show auth method</span>
+                      </label>
+                      <label className="exp-toggle">
+                        <input
+                          type="checkbox"
+                          checked={!!props.prefs.showHidden}
+                          onChange={(e) => props.onUpdatePrefs({ showHidden: e.target.checked })}
+                        />
+                        <span>Show hidden workspaces</span>
+                      </label>
+                    </div>
+
+                    {attrKeys.length > 0 && (
+                      <div className="exp-pop-section">
+                        <span className="exp-pop-label">Inline attribute badges</span>
+                        <div className="exp-pill-wrap">
+                          {attrKeys.map((k) => {
+                            const on = (props.prefs.badgeAttributes ?? []).includes(k);
+                            return (
+                              <button
+                                key={k}
+                                type="button"
+                                className={`exp-mini-pill${on ? " active" : ""}`}
+                                onClick={() => {
+                                  toggleBadgeAttr(k);
+                                  if (!on && !props.prefs.showDetails) {
+                                    props.onUpdatePrefs({
+                                      showDetails: true,
+                                      badgeAttributes: [...(props.prefs.badgeAttributes ?? []), k],
+                                    });
+                                  }
+                                }}
+                              >
+                                {formatAttributeLabel(k)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </details>
               </div>
             )}
           </div>
           <button
             type="button"
             className="exp-icon-btn"
-            title="Add workspace"
-            aria-label="Add workspace"
-            onClick={() => props.onAddWorkspace()}
+            title={`Hide sidebar (${isMac ? "⌘B" : "Ctrl+B"})`}
+            aria-label="Hide sidebar"
+            onClick={props.onCollapseSidebar}
           >
-            ＋
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M11 6.5 9.2 8 11 9.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </button>
         </div>
       </div>
@@ -1473,41 +1473,64 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         </div>
       )}
 
-      {selectable.length > 0 && (
+      {(showSearch || groupBy !== "group" || subGroupBy) && (
         <div className="exp-search-wrap">
-          <input
-            type="search"
-            className="exp-search"
-            placeholder="Filter workspaces, groups, tags…"
-            aria-label="Filter workspaces"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="exp-filter-pills">
-            {(["all", "connected", "pinned"] as const).map((f) => (
+          {showSearch && (
+            <div className="exp-search-row">
+              <input
+                type="search"
+                className="exp-search"
+                placeholder="Filter workspaces…"
+                aria-label="Filter workspaces"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
               <button
-                key={f}
                 type="button"
-                className={`exp-mini-pill${statusFilter === f && !selectedTag ? " active" : ""}`}
-                onClick={() => {
-                  setStatusFilter(f);
-                  setSelectedTag("");
-                }}
+                className={`exp-icon-btn exp-filter-toggle${showFilterPills ? " active" : ""}`}
+                title="Filter by status or tag"
+                aria-label="Toggle workspace filters"
+                aria-expanded={showFilterPills}
+                onClick={() => setFiltersOpen((o) => !o)}
               >
-                {f === "all" ? "All" : f === "connected" ? "Live" : "Pinned"}
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M2.5 3.5h11l-4.2 5v4l-2.6-1.3V8.5l-4.2-5Z"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
-            ))}
-            {allTags.slice(0, 4).map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`exp-mini-pill${selectedTag === t ? " active" : ""}`}
-                onClick={() => setSelectedTag((cur) => (cur === t ? "" : t))}
-              >
-                #{t}
-              </button>
-            ))}
-          </div>
+            </div>
+          )}
+          {showFilterPills && (
+            <div className="exp-filter-pills">
+              {(["all", "connected", "pinned"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`exp-mini-pill${statusFilter === f && !selectedTag ? " active" : ""}`}
+                  onClick={() => {
+                    setStatusFilter(f);
+                    setSelectedTag("");
+                  }}
+                >
+                  {f === "all" ? "All" : f === "connected" ? "Live" : "Pinned"}
+                </button>
+              ))}
+              {allTags.slice(0, 4).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={`exp-mini-pill${selectedTag === t ? " active" : ""}`}
+                  onClick={() => setSelectedTag((cur) => (cur === t ? "" : t))}
+                >
+                  #{t}
+                </button>
+              ))}
+            </div>
+          )}
           {(groupBy !== "group" || subGroupBy) && (
             <div className="exp-grouping-strip">
               <button
@@ -1548,6 +1571,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                 setQuery("");
                 setSelectedTag("");
                 setStatusFilter("all");
+                setFiltersOpen(false);
               }}
             >
               Clear filters
@@ -1555,52 +1579,50 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
           </div>
         )}
 
-        <div className="exp-footer-actions">
-          <button type="button" className="rail-item subtle" onClick={() => props.onAddWorkspace()}>
-            <span aria-hidden="true">＋</span>
-            <span className="name">Add workspace</span>
-          </button>
-          {selectable.length > 0 && (
-            <button type="button" className="rail-item subtle" onClick={() => openCreateGroup("")}>
-              <span aria-hidden="true">▤</span>
-              <span className="name">New group</span>
+        {selectable.length === 0 && (
+          <div className="exp-footer-actions">
+            <button type="button" className="rail-item subtle" onClick={() => props.onAddWorkspace()}>
+              <span aria-hidden="true">＋</span>
+              <span className="name">Add workspace</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div className="rail-spacer" />
-      <button
-        type="button"
-        className="rail-item"
-        aria-current={props.activeAppView === "projects" ? "true" : undefined}
-        onClick={() => props.onOpenAppView("projects")}
-        title="Local Databricks Projects, Asset Bundles, Git & Stage-Gated Promotion"
-      >
-        <span aria-hidden="true">◩</span>
-        <span className="name">Projects &amp; Deploy</span>
-      </button>
-      <CloudStatusIndicator
-        state={props.cloudStatus}
-        active={props.activeAppView === "status"}
-        onOpen={() => props.onOpenAppView("status")}
-      />
-      <button
-        type="button"
-        className="rail-item"
-        aria-current={props.activeAppView === "profiles" ? "true" : undefined}
-        onClick={() => props.onOpenAppView("profiles")}
-      >
-        <span className="name">Manage workspaces</span>
-      </button>
-      <button
-        type="button"
-        className="rail-item"
-        aria-current={props.activeAppView === "settings" ? "true" : undefined}
-        onClick={() => props.onOpenAppView("settings")}
-      >
-        <span className="name">Settings</span>
-      </button>
+      <div className="exp-app-nav">
+        <button
+          type="button"
+          className="rail-item"
+          aria-current={props.activeAppView === "projects" ? "true" : undefined}
+          onClick={() => props.onOpenAppView("projects")}
+          title="Local Databricks Projects, Asset Bundles, Git & Stage-Gated Promotion"
+        >
+          <span aria-hidden="true">◩</span>
+          <span className="name">Projects &amp; Deploy</span>
+        </button>
+        <CloudStatusIndicator
+          state={props.cloudStatus}
+          active={props.activeAppView === "status"}
+          onOpen={() => props.onOpenAppView("status")}
+        />
+        <button
+          type="button"
+          className="rail-item"
+          aria-current={props.activeAppView === "profiles" ? "true" : undefined}
+          onClick={() => props.onOpenAppView("profiles")}
+        >
+          <span className="name">Manage workspaces</span>
+        </button>
+        <button
+          type="button"
+          className="rail-item"
+          aria-current={props.activeAppView === "settings" ? "true" : undefined}
+          onClick={() => props.onOpenAppView("settings")}
+        >
+          <span className="name">Settings</span>
+        </button>
+      </div>
       <div className="rail-foot">
         {props.cli ? (props.cli.found ? `Databricks CLI ${props.cli.version || ""}` : "Databricks CLI not found") : "\u00a0"}
       </div>

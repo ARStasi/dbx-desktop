@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { WorkspaceService, type Workspace } from "../bindings/dbx-desktop";
 import { authLabel, displayName, shortHost } from "./lib";
 import { connectWorkspace, disconnectWorkspace, useConnections } from "./workspaces/connectionStore";
@@ -28,6 +28,26 @@ export function Profiles(props: {
   const [selected, setSelected] = useState<string[]>([]);
   const [bulkGroup, setBulkGroup] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openMenuProfile, setOpenMenuProfile] = useState<string | null>(null);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!openMenuProfile) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setOpenMenuProfile(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuProfile(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openMenuProfile]);
 
   const groups = useMemo(
     () => collectGroups(props.workspaces, props.customGroups),
@@ -87,7 +107,7 @@ export function Profiles(props: {
           <input
             type="search"
             className="input"
-            placeholder="Filter by name, host, group, tag, or classification attribute…"
+            placeholder="Filter by name, host, group, tag, or attribute…"
             aria-label="Filter workspaces"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -118,7 +138,7 @@ export function Profiles(props: {
         </div>
       )}
 
-      <div className="card">
+      <div className="card profiles-card">
         {filtered.length === 0 ? (
           <div className="empty">{props.workspaces.length === 0 ? "No profiles yet." : "No matching profiles."}</div>
         ) : (
@@ -132,6 +152,13 @@ export function Profiles(props: {
               const secLabel = securityBadgeLabel(sec, ws.meta.prod);
               const attrs = Object.entries(ws.meta.attributes ?? {}).filter(([, v]) => !!v);
               const checked = selected.includes(p.name);
+              const menuOpen = openMenuProfile === p.name;
+
+              const subtitleParts = [
+                shortHost(p.host) || "No host set",
+                !p.hasToken ? authLabel(p.authType) : "",
+                conn?.user || "",
+              ].filter(Boolean);
 
               return (
                 <li key={p.name}>
@@ -146,16 +173,18 @@ export function Profiles(props: {
                   <div className="grow">
                     <div className="row">
                       <span className="dot" style={{ ["--dot" as string]: ws.meta.color }} aria-hidden="true" />
-                      {!p.isAccount && (
+                      <strong>{displayName(ws)}</strong>
+                      {ws.meta.nickname && ws.meta.nickname !== p.name && (
+                        <span className="muted mono" style={{ fontSize: 12 }}>
+                          {p.name}
+                        </span>
+                      )}
+                      {!p.isAccount && status !== "disconnected" && (
                         <span
-                          className={`ws-status-dot ${status}`}
+                          className={`ws-live-pip ${status}`}
                           title={status === "connected" ? `Connected${conn?.user ? ` as ${conn.user}` : ""}` : status}
                         />
                       )}
-                      <strong>{p.name}</strong>
-                      {ws.meta.nickname && <span className="muted">{ws.meta.nickname}</span>}
-                      {ws.meta.pinned && <span className="badge">Pinned</span>}
-                      {ws.meta.hidden && <span className="badge">Hidden</span>}
                       {secLabel && (
                         <span className={`badge ${sec.readOnly ? "ro" : sec.level === "elevated" ? "warn" : "prod"}`}>
                           {secLabel}
@@ -166,29 +195,27 @@ export function Profiles(props: {
                           CLI default
                         </span>
                       )}
+                      {ws.meta.hidden && <span className="badge">Hidden</span>}
                       {p.isAccount && <span className="badge">Account</span>}
-                      {p.hasToken ? (
+                      {p.hasToken && (
                         <span className="badge warn" title="A token is stored in plain text in the config file">
                           Plain-text token
                         </span>
-                      ) : (
-                        <span className="badge">{authLabel(p.authType)}</span>
                       )}
                     </div>
-                    <div className="sub mono">
-                      {shortHost(p.host) || "No host set"}
-                      {conn?.user ? ` · ${conn.user}` : ""}
-                    </div>
+                    <div className="sub mono">{subtitleParts.join(" · ")}</div>
                     {(ws.meta.group || attrs.length > 0 || (ws.meta.tags?.length ?? 0) > 0) && (
                       <div className="ws-dir-meta">
-                        {ws.meta.group && <span className="ws-attr-chip">Group: {ws.meta.group}</span>}
+                        {ws.meta.group && <span className="ws-attr-chip">{ws.meta.group}</span>}
                         {attrs.map(([k, v]) => (
                           <span key={k} className="ws-attr-chip">
                             {formatAttributeLabel(k)}: {v}
                           </span>
                         ))}
                         {(ws.meta.tags ?? []).map((t) => (
-                          <span key={t} className="ws-attr-chip">#{t}</span>
+                          <span key={t} className="ws-attr-chip">
+                            #{t}
+                          </span>
                         ))}
                       </div>
                     )}
@@ -199,37 +226,95 @@ export function Profiles(props: {
                         Open
                       </button>
                     )}
-                    {!p.isAccount && (
-                      <button
-                        className="btn small"
-                        onClick={() =>
-                          status === "connected" ? disconnectWorkspace(p.name) : connectWorkspace(p.name, true)
-                        }
-                      >
-                        {status === "connected" ? "Disconnect" : status === "connecting" ? "Connecting…" : "Connect"}
-                      </button>
-                    )}
                     {p.hasToken && (
                       <button className="btn small" disabled={!props.cliReady} onClick={() => props.onSwitchToOAuth(ws)}>
                         Switch to OAuth
                       </button>
                     )}
-                    {oauth && (
-                      <button className="btn small" disabled={!props.cliReady} onClick={() => props.onSignIn(ws)}>
-                        Sign in again
-                      </button>
-                    )}
-                    {!p.isDefault && (
-                      <button className="btn small" onClick={() => props.onSetDefault(ws)}>
-                        Make CLI default
-                      </button>
-                    )}
                     <button className="btn small" onClick={() => props.onEdit(ws)}>
                       Configure
                     </button>
-                    <button className="btn small danger" onClick={() => props.onRemove(ws)}>
-                      Remove
-                    </button>
+                    <div className="profiles-menu-wrap" ref={menuOpen ? menuWrapRef : undefined}>
+                      <button
+                        type="button"
+                        className="btn small"
+                        aria-label={`More actions for ${displayName(ws)}`}
+                        aria-expanded={menuOpen}
+                        onClick={() => setOpenMenuProfile(menuOpen ? null : p.name)}
+                      >
+                        ⋯
+                      </button>
+                      {menuOpen && (
+                        <div className="profiles-menu" role="menu">
+                          {!p.isAccount && props.onOpenWorkspace && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="exp-ctx-item"
+                              onClick={() => {
+                                setOpenMenuProfile(null);
+                                props.onOpenWorkspace?.(ws, true);
+                              }}
+                            >
+                              Open in split view
+                            </button>
+                          )}
+                          {!p.isAccount && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="exp-ctx-item"
+                              onClick={() => {
+                                setOpenMenuProfile(null);
+                                if (status === "connected") disconnectWorkspace(p.name);
+                                else connectWorkspace(p.name, true);
+                              }}
+                            >
+                              {status === "connected" ? "Disconnect" : status === "connecting" ? "Connecting…" : "Connect"}
+                            </button>
+                          )}
+                          {oauth && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="exp-ctx-item"
+                              disabled={!props.cliReady}
+                              onClick={() => {
+                                setOpenMenuProfile(null);
+                                props.onSignIn(ws);
+                              }}
+                            >
+                              Sign in again
+                            </button>
+                          )}
+                          {!p.isDefault && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="exp-ctx-item"
+                              onClick={() => {
+                                setOpenMenuProfile(null);
+                                props.onSetDefault(ws);
+                              }}
+                            >
+                              Make CLI default
+                            </button>
+                          )}
+                          <div className="exp-ctx-sep" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="exp-ctx-item danger"
+                            onClick={() => {
+                              setOpenMenuProfile(null);
+                              props.onRemove(ws);
+                            }}
+                          >
+                            Remove workspace…
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </li>
               );

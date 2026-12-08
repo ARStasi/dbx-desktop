@@ -70,7 +70,24 @@ export const DEFAULT_EXPLORER_PREFS: ExplorerPrefs = {
   splitProfile: "",
   showHidden: false,
   sidebarWidth: 0,
+  sidebarCollapsed: false,
+  showSubtree: false,
+  showDetails: false,
+  showTabs: false,
 };
+
+export const DEFAULT_SIDEBAR_WIDTH = 244;
+export const EXPLORER_SEARCH_THRESHOLD = 4;
+
+/** Show the top workspace tab bar only when explicitly enabled and 2+ workspaces are open. */
+export function shouldShowSessionBar(openCount: number, showTabs: boolean | undefined): boolean {
+  return !!showTabs && openCount > 1;
+}
+
+/** Keep small workspace lists uncluttered by only showing the sidebar search box once 4+ workspaces exist (or a filter is active). */
+export function shouldShowExplorerSearch(workspaceCount: number, hasActiveFilter: boolean): boolean {
+  return hasActiveFilter || workspaceCount >= EXPLORER_SEARCH_THRESHOLD;
+}
 
 /** Normalizes a slash-separated custom group path (" Core Lake / Prod " -> "Core Lake/Prod"). */
 export function normalizeGroupPath(raw: string | null | undefined): string {

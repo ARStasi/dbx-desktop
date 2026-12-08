@@ -8,6 +8,7 @@ import {
   collectGroups,
   collectNodeWorkspaces,
   collectTags,
+  DEFAULT_EXPLORER_PREFS,
   effectiveSecurity,
   filterCatalogsByVisibility,
   filterWorkspaces,
@@ -22,6 +23,8 @@ import {
   parentGroupPath,
   requiresTypedConfirmation,
   securityPreset,
+  shouldShowExplorerSearch,
+  shouldShowSessionBar,
   type WorkspaceConnection,
 } from "./model.ts";
 
@@ -320,5 +323,28 @@ describe("per-workspace resource visibility", () => {
       filterCatalogsByVisibility(all, ["main", "system", "sandbox"], { hideSystemCatalogs: true }),
       ["main", "sandbox"],
     );
+  });
+});
+
+describe("simplified explorer defaults and visibility helpers", () => {
+  it("defaults to calm single-line rows without subtree or session tabs", () => {
+    assert.equal(DEFAULT_EXPLORER_PREFS.showDetails, false);
+    assert.equal(DEFAULT_EXPLORER_PREFS.showSubtree, false);
+    assert.equal(DEFAULT_EXPLORER_PREFS.showTabs, false);
+    assert.equal(DEFAULT_EXPLORER_PREFS.sidebarCollapsed, false);
+  });
+
+  it("shows the session tab bar only when explicitly enabled with multiple open workspaces", () => {
+    assert.equal(shouldShowSessionBar(1, false), false);
+    assert.equal(shouldShowSessionBar(3, false), false);
+    assert.equal(shouldShowSessionBar(1, true), false);
+    assert.equal(shouldShowSessionBar(2, true), true);
+  });
+
+  it("shows explorer search only once 4+ workspaces exist or a filter is active", () => {
+    assert.equal(shouldShowExplorerSearch(0, false), false);
+    assert.equal(shouldShowExplorerSearch(3, false), false);
+    assert.equal(shouldShowExplorerSearch(4, false), true);
+    assert.equal(shouldShowExplorerSearch(2, true), true);
   });
 });

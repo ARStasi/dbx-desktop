@@ -13,13 +13,15 @@ import { ScratchpadQuickSwitch } from "./ScratchpadQuickSwitch";
 import { Splash } from "./Splash";
 import { CloudStatus } from "./status/CloudStatus";
 import { useCloudStatus } from "./status/useCloudStatus";
-import { connectMany, connectWorkspace, useConnections } from "./workspaces/connectionStore";
+import { connectMany, connectWorkspace } from "./workspaces/connectionStore";
 import {
   collectGroups,
   DEFAULT_EXPLORER_PREFS,
+  DEFAULT_SIDEBAR_WIDTH,
   effectiveSecurity,
   isViewVisible,
   securityBadgeLabel,
+  shouldShowSessionBar,
   type WorkspaceView,
 } from "./workspaces/model";
 import { WorkspaceConfigDialog } from "./workspaces/WorkspaceConfigDialog";
@@ -43,24 +45,23 @@ function normalizeView(v: string | undefined): WorkspaceView {
   return "overview";
 }
 
-function viewShortLabel(v: WorkspaceView): string {
+function appViewTitle(v: AppView): string {
   switch (v) {
-    case "sql":
-      return "SQL";
-    case "notebooks":
-      return "NB";
-    case "volumes":
-      return "Vol";
-    case "insights":
-      return "Ins";
+    case "projects":
+      return "Projects & Deploy";
+    case "profiles":
+      return "Manage workspaces";
+    case "status":
+      return "Cloud status";
+    case "settings":
+      return "Settings";
     default:
-      return "Overview";
+      return "";
   }
 }
 
 export default function App() {
   const cloudStatus = useCloudStatus();
-  const connections = useConnections();
   const allCaps = useAllCapabilities();
 
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -381,19 +382,24 @@ export default function App() {
     connectWorkspace(ws.profile.name, true).catch(() => {});
   };
 
-  // Global Cmd/Ctrl+K opens the scratchpad quick-switcher for the focused workspace.
+  // Global Cmd/Ctrl+K opens Quick Jump; Cmd/Ctrl+B toggles the workspace sidebar.
   useEffect(() => {
     const isMac = navigator.userAgent.includes("Mac");
     const onKey = (e: KeyboardEvent) => {
       if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== "k") return;
-      if (!focusedProfile && !primaryProfile) return;
-      e.preventDefault();
-      setQuickSwitchOpen((o) => !o);
+      const key = e.key.toLowerCase();
+      if (key === "k") {
+        if (!focusedProfile && !primaryProfile) return;
+        e.preventDefault();
+        setQuickSwitchOpen((o) => !o);
+      } else if (key === "b") {
+        e.preventDefault();
+        updatePrefs({ sidebarCollapsed: !prefsRef.current.sidebarCollapsed });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [focusedProfile, primaryProfile]);
+  }, [focusedProfile, primaryProfile, updatePrefs]);
 
   const cli = status?.cli;
   const cliReady = !!cli?.found && !cli.legacy;
@@ -425,59 +431,84 @@ export default function App() {
     reload();
   };
 
-  const effectiveSidebarWidth = sidebarWidthPreview ?? (explorerPrefs.sidebarWidth || 276);
+  const sidebarCollapsed = !!explorerPrefs.sidebarCollapsed && selectable.length > 0;
+  const showSessionBar = shouldShowSessionBar(openWorkspaceObjects.length, explorerPrefs.showTabs);
+  const effectiveSidebarWidth = sidebarWidthPreview ?? (explorerPrefs.sidebarWidth || DEFAULT_SIDEBAR_WIDTH);
+  const isMac = navigator.userAgent.includes("Mac");
 
   return (
     <div
-      className="app multi-ws"
+      className={`app multi-ws${sidebarCollapsed ? " sidebar-collapsed" : ""}`}
       style={{
         ["--ws" as string]: primaryWs?.meta.color ?? "var(--border)",
         ["--explorer-w" as string]: `${effectiveSidebarWidth}px`,
       }}
     >
-      <WorkspaceExplorer
-        workspaces={workspaces}
-        prefs={explorerPrefs}
-        palette={palette}
-        primaryProfile={primaryProfile}
-        splitProfile={splitWs ? splitWs.profile.name : ""}
-        activeAppView={appView}
-        workspaceViews={workspaceViews}
-        authEpoch={authEpoch}
-        cli={cli}
-        cloudStatus={cloudStatus}
-        onUpdatePrefs={(patch) => {
-          if (patch.sidebarWidth !== undefined) setSidebarWidthPreview(null);
-          updatePrefs(patch);
-        }}
-        onPreviewSidebarWidth={setSidebarWidthPreview}
-        onOpenWorkspace={openWorkspace}
-        onOpenTableInSQL={(ws, sql, inSplit) => {
-          openWorkspace(ws, "sql", { inSplit });
-          setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
-        }}
-        onOpenVolumePath={(ws, path, inSplit) => {
-          openWorkspace(ws, "volumes", { inSplit });
-          setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
-        }}
-        onToggleExpand={toggleExpandInExplorer}
-        onConfigure={(ws) => setDialog({ kind: "configure", ws })}
-        onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
-        onAddWorkspace={(initialGroup) => setDialog({ kind: "add", initialGroup })}
-        onOpenAppView={(v) => setAppView(v)}
-        onWorkspaceMutated={reload}
-      />
+      {!sidebarCollapsed && (
+        <WorkspaceExplorer
+          workspaces={workspaces}
+          prefs={explorerPrefs}
+          palette={palette}
+          primaryProfile={primaryProfile}
+          splitProfile={splitWs ? splitWs.profile.name : ""}
+          activeAppView={appView}
+          workspaceViews={workspaceViews}
+          authEpoch={authEpoch}
+          cli={cli}
+          cloudStatus={cloudStatus}
+          onUpdatePrefs={(patch) => {
+            if (patch.sidebarWidth !== undefined) setSidebarWidthPreview(null);
+            updatePrefs(patch);
+          }}
+          onPreviewSidebarWidth={setSidebarWidthPreview}
+          onCollapseSidebar={() => updatePrefs({ sidebarCollapsed: true })}
+          onOpenWorkspace={openWorkspace}
+          onOpenTableInSQL={(ws, sql, inSplit) => {
+            openWorkspace(ws, "sql", { inSplit });
+            setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
+          }}
+          onOpenVolumePath={(ws, path, inSplit) => {
+            openWorkspace(ws, "volumes", { inSplit });
+            setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
+          }}
+          onToggleExpand={toggleExpandInExplorer}
+          onConfigure={(ws) => setDialog({ kind: "configure", ws })}
+          onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
+          onAddWorkspace={(initialGroup) => setDialog({ kind: "add", initialGroup })}
+          onOpenAppView={(v) => setAppView(v)}
+          onWorkspaceMutated={reload}
+        />
+      )}
 
       <div className="main">
-        {openWorkspaceObjects.length > 0 && (
+        {showSessionBar && (
           <div className="ws-session-bar" role="region" aria-label="Open workspaces">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                className="btn small ws-pane-icon-btn"
+                title={`Show sidebar (${isMac ? "⌘B" : "Ctrl+B"})`}
+                aria-label="Show workspace sidebar"
+                onClick={() => updatePrefs({ sidebarCollapsed: false })}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+                  <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+                  <path
+                    d="M9.5 6.5 11.3 8 9.5 9.5"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            )}
             <div className="ws-session-tabs" role="tablist" aria-label="Open workspace sessions">
               {openWorkspaceObjects.map((ws) => {
                 const p = ws.profile.name;
                 const isPrim = appView === "workspace" && p === primaryProfile;
                 const isSpl = appView === "workspace" && p === splitWs?.profile.name;
-                const v = workspaceViews[p] ?? normalizeView(ws.meta.navigation?.lastView);
-                const conn = connections[p];
                 const sec = effectiveSecurity(ws.meta);
                 const secLabel = securityBadgeLabel(sec, ws.meta.prod);
                 return (
@@ -488,7 +519,7 @@ export default function App() {
                     aria-selected={isPrim || isSpl}
                     className={`ws-session-tab${isPrim ? " active" : ""}${isSpl ? " split" : ""}`}
                     style={{ ["--tab-ws" as string]: ws.meta.color || "var(--border)" }}
-                    title={`${displayName(ws)} — ${v} (Shift+click to open in split view)`}
+                    title={`${displayName(ws)} (Shift+click to open in split view)`}
                     onClick={(e) => openWorkspace(ws, undefined, { inSplit: e.shiftKey })}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
@@ -497,9 +528,7 @@ export default function App() {
                       }
                     }}
                   >
-                    <span className={`ws-status-dot ${conn?.status ?? "disconnected"}`} aria-hidden="true" />
                     <span className="ws-session-tab-name">{displayName(ws)}</span>
-                    <span className="ws-session-tab-view">{viewShortLabel(v)}</span>
                     {secLabel && (
                       <span className={`badge ${sec.readOnly ? "ro" : sec.level === "elevated" ? "warn" : "prod"}`}>
                         {sec.readOnly ? "RO" : secLabel}
@@ -533,6 +562,36 @@ export default function App() {
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {sidebarCollapsed && !showSessionBar && (appView !== "workspace" || !primaryWs) && (
+          <div className="collapsed-app-bar">
+            <button
+              type="button"
+              className="btn small ws-pane-icon-btn"
+              title={`Show sidebar (${isMac ? "⌘B" : "Ctrl+B"})`}
+              aria-label="Show workspace sidebar"
+              onClick={() => updatePrefs({ sidebarCollapsed: false })}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+                <path
+                  d="M9.5 6.5 11.3 8 9.5 9.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {primaryWs && appView !== "workspace" && (
+              <button type="button" className="btn small" onClick={() => setAppView("workspace")}>
+                ← {displayName(primaryWs)}
+              </button>
+            )}
+            {appView !== "workspace" && <span className="collapsed-app-title">{appViewTitle(appView)}</span>}
           </div>
         )}
 
@@ -573,7 +632,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Mounted simultaneously for every open workspace so switching tabs or
+        {/* Mounted simultaneously for every open workspace so switching workspaces or
             toggling split view never drops SQL results, Python sessions, or paths. */}
         <div
           className={`ws-panes${splitWs ? " is-split" : ""}`}
@@ -594,14 +653,35 @@ export default function App() {
               <WorkspacePane
                 key={p}
                 workspace={ws}
+                workspaces={workspaces}
                 slot={slot}
+                otherPaneProfile={slot === "primary" ? splitWs?.profile.name : primaryProfile}
                 isSplitActive={!!splitWs}
+                canSplit={selectable.length >= 2}
+                showSessionBar={showSessionBar}
+                showHidden={!!explorerPrefs.showHidden}
+                sidebarCollapsed={sidebarCollapsed && !showSessionBar}
                 view={wsView}
                 authEpoch={authEpoch[p] ?? 0}
                 completion={completion}
                 sqlDraft={sqlDraft}
                 volumeTarget={volumeTarget}
                 onChangeView={(next) => changeWorkspaceView(ws, next)}
+                onSwitchWorkspace={(target) => {
+                  if (slot === "split") {
+                    if (target.profile.name === primaryProfile) {
+                      swapPanes();
+                    } else {
+                      openWorkspace(target, undefined, { inSplit: true });
+                    }
+                  } else {
+                    openWorkspace(target);
+                  }
+                }}
+                onOpenInSplit={(target) => openWorkspace(target, undefined, { inSplit: true })}
+                onToggleSplit={toggleSplitButton}
+                onExpandSidebar={() => updatePrefs({ sidebarCollapsed: false })}
+                onAddWorkspace={() => setDialog({ kind: "add" })}
                 onConfigure={(w) => setDialog({ kind: "configure", ws: w })}
                 onSignIn={(w) => signIn(w, WorkspaceService.Reauthenticate)}
                 onOpenSearch={() => {
@@ -732,7 +812,13 @@ export default function App() {
         <ScratchpadQuickSwitch
           profile={quickSwitchWs.profile.name}
           canSQL={quickSwitchCanSQL}
+          workspaces={workspaces}
+          showHidden={!!explorerPrefs.showHidden}
           onClose={() => setQuickSwitchOpen(false)}
+          onSelectWorkspace={(ws, opts) => {
+            setQuickSwitchOpen(false);
+            openWorkspace(ws, undefined, opts);
+          }}
           onSelect={(f) => {
             setQuickSwitchOpen(false);
             const targetKind: WorkspaceView = f.kind === "sql" ? "sql" : "notebooks";
