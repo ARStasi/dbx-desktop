@@ -51,6 +51,7 @@ type Table struct {
 const (
 	FeatureSQL             = "sql"
 	FeatureVolumes         = "volumes"
+	FeatureSecrets         = "secrets"
 	FeatureInsights        = "insights"
 	FeatureInsightsCost    = "insights.cost"
 	FeatureInsightsQueries = "insights.queries"
@@ -107,6 +108,15 @@ func Evaluate(f Facts) []Feature {
 		}
 	}
 	out = append(out, vol)
+
+	sec := Feature{ID: FeatureSecrets, Label: "Secrets", Available: f.UnityCatalog != No}
+	if f.UnityCatalog == No {
+		sec.Reason = f.UnityCatalogReason
+		if sec.Reason == "" {
+			sec.Reason = "Unity Catalog secrets need a Unity Catalog metastore."
+		}
+	}
+	out = append(out, sec)
 
 	// Every Insights section runs SQL on a warehouse against system tables.
 	needs := func(id, label string, tables ...string) Feature {

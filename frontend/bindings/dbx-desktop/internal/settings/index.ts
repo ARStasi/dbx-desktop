@@ -9,6 +9,7 @@ export type {
     ExplorerPrefs,
     NavigationState,
     ProjectEntry,
+    SecretsPrefs,
     SecurityPrefs,
     VisibilityPrefs,
     VolumePrefs,

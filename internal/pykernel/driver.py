@@ -24,10 +24,14 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
 import _thread
 
 ROW_LIMIT = 10000
 MAX_TEXT = 1_000_000
+REDACTED = "[REDACTED]"
 
 # Keep the protocol on a private copy of stdout, and point file descriptor 1
 # at stderr so output from C extensions or subprocesses cannot corrupt it.
@@ -46,6 +50,147 @@ def send(obj):
 g = {"__name__": "__main__", "__builtins__": __builtins__}
 _collect = None  # what the running cell has displayed
 _running = None  # id of the running cell
+_secret_values = set()  # secret strings fetched in this session, redacted from output
+
+
+def _track_secret(value):
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            text = bytes(value).decode("utf-8")
+        except Exception:
+            text = ""
+        if text:
+            _secret_values.add(text)
+        _secret_values.add(repr(bytes(value)))
+    elif isinstance(value, str) and value:
+        _secret_values.add(value)
+
+
+def _redact(text):
+    if not text or not _secret_values:
+        return text
+    out = text
+    for secret in sorted(_secret_values, key=len, reverse=True):
+        if secret and secret in out:
+            out = out.replace(secret, REDACTED)
+    return out
+
+
+class _SecretMetadata:
+    def __init__(self, key, full_name="", comment=""):
+        self.key = key
+        self.name = key
+        self.full_name = full_name
+        self.comment = comment
+
+    def __repr__(self):
+        return f"SecretMetadata(key={self.key!r})"
+
+
+class _SecretsProxy:
+    """Provides dbutils.secrets with Unity Catalog (catalog, schema, key) support
+    plus automatic [REDACTED] output scrubbing in local serverless notebooks."""
+
+    def __init__(self, base_secrets=None, api_do=None):
+        self._base = base_secrets
+        self._api_do = api_do
+
+    def _uc_get(self, catalog, schema, key):
+        if not self._api_do:
+            raise RuntimeError("Unity Catalog secrets require an active Databricks workspace session.")
+        full = f"{catalog}.{schema}.{key}"
+        path = f"/api/2.1/unity-catalog/secrets/{urllib.parse.quote(full, safe='')}"
+        res = self._api_do("GET", path, {"include_value": "true"})
+        val = res.get("effective_value")
+        if val is None:
+            raise RuntimeError(
+                f"Secret {full!r} returned no value. Ensure you have READ_SECRET on this Unity Catalog secret."
+            )
+        _track_secret(val)
+        return val
+
+    def get(self, scope=None, key=None, *, catalog=None, schema=None):
+        if catalog is not None or schema is not None:
+            if not catalog or not schema or not key:
+                raise ValueError("Unity Catalog secrets require catalog, schema, and key arguments.")
+            return self._uc_get(catalog, schema, key)
+        if self._base is None:
+            raise RuntimeError("Legacy secret scopes require Databricks SDK dbutils.")
+        val = self._base.get(scope=scope, key=key)
+        _track_secret(val)
+        return val
+
+    def getBytes(self, scope=None, key=None, *, catalog=None, schema=None):
+        if catalog is not None or schema is not None:
+            val = self.get(catalog=catalog, schema=schema, key=key)
+            raw = val.encode("utf-8")
+            _track_secret(raw)
+            return raw
+        if self._base is None:
+            raise RuntimeError("Legacy secret scopes require Databricks SDK dbutils.")
+        raw = self._base.getBytes(scope=scope, key=key)
+        _track_secret(raw)
+        return raw
+
+    def list(self, scope=None, *, catalog=None, schema=None):
+        if catalog is not None or schema is not None:
+            if not catalog or not schema:
+                raise ValueError("Listing Unity Catalog secrets requires both catalog and schema.")
+            if not self._api_do:
+                raise RuntimeError("Unity Catalog secrets require an active Databricks workspace session.")
+            res = self._api_do(
+                "GET",
+                "/api/2.1/unity-catalog/secrets",
+                {"catalog_name": catalog, "schema_name": schema},
+            )
+            items = []
+            for s in res.get("secrets") or []:
+                name = s.get("name") or ""
+                items.append(_SecretMetadata(name, s.get("full_name") or f"{catalog}.{schema}.{name}", s.get("comment") or ""))
+            return items
+        if self._base is None:
+            raise RuntimeError("Legacy secret scopes require Databricks SDK dbutils.")
+        return self._base.list(scope=scope)
+
+    def listScopes(self):
+        if self._base is None:
+            return []
+        return self._base.listScopes()
+
+    def __getattr__(self, name):
+        if self._base is not None:
+            return getattr(self._base, name)
+        raise AttributeError(name)
+
+
+class _DBUtilsProxy:
+    def __init__(self, base_dbutils=None, api_do=None):
+        self._base = base_dbutils
+        base_secrets = getattr(base_dbutils, "secrets", None) if base_dbutils is not None else None
+        self.secrets = _SecretsProxy(base_secrets=base_secrets, api_do=api_do)
+
+    def __getattr__(self, name):
+        if self._base is not None:
+            return getattr(self._base, name)
+        raise AttributeError(name)
+
+
+def _http_api_do(base_url):
+    base = base_url.rstrip("/")
+
+    def _do(method, path, query=None):
+        url = base + path
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        req = urllib.request.Request(url, method=method, headers={"Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Unity Catalog secrets API error ({e.code}): {body}") from None
+
+    return _do
 
 
 def _cell_text(v):
@@ -185,9 +330,15 @@ def run(cid, code):
     text = out.getvalue()
     if _collect["texts"]:
         text += ("" if not text or text.endswith("\n") else "\n") + "\n".join(_collect["texts"])
+    text = _redact(text)
+    error = _redact(error)
+    detail = _redact(detail)
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + "\n… output cut off"
     table = _collect["tables"][-1] if _collect["tables"] else None
+    rows = []
+    if table:
+        rows = [[_redact(v) if isinstance(v, str) else v for v in r] for r in table["rows"]]
     kind = "table" if table else "image" if _collect["images"] else "text" if text else "none"
     reply = {
         "id": cid,
@@ -195,10 +346,10 @@ def run(cid, code):
         "kind": kind,
         "text": text,
         "columns": table["columns"] if table else [],
-        "rows": table["rows"] if table else [],
+        "rows": rows,
         "truncated": bool(table and table["truncated"]),
         "images": _collect["images"],
-        "imageNotes": _collect["notes"],
+        "imageNotes": [_redact(n) for n in _collect["notes"]],
         "error": error,
         "detail": detail,
         "durationMs": int((time.time() - start) * 1000),
@@ -240,6 +391,9 @@ def reader(q):
 def setup():
     g["display"] = display
     if os.environ.get("DBX_KERNEL_TEST") == "1":
+        uc_base = os.environ.get("DBX_UC_SECRETS_BASE_URL")
+        if uc_base:
+            g["dbutils"] = _DBUtilsProxy(api_do=_http_api_do(uc_base))
         return "test"  # the Go tests run the driver without Databricks Connect
     from databricks.connect import DatabricksSession
 
@@ -253,7 +407,12 @@ def setup():
     try:
         from databricks.sdk import WorkspaceClient
 
-        g["dbutils"] = WorkspaceClient(profile=profile).dbutils
+        w = WorkspaceClient(profile=profile)
+
+        def _sdk_do(method, path, query=None):
+            return w.api_client.do(method, path, query=query)
+
+        g["dbutils"] = _DBUtilsProxy(base_dbutils=w.dbutils, api_do=_sdk_do)
     except Exception:  # noqa: BLE001 - dbutils is a convenience
         pass
     from importlib import metadata

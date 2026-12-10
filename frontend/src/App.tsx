@@ -38,7 +38,7 @@ type Dialog =
   | { kind: "signing-in"; ws: Workspace }
   | null;
 
-const VALID_VIEWS = new Set<WorkspaceView>(["overview", "sql", "notebooks", "volumes", "insights"]);
+const VALID_VIEWS = new Set<WorkspaceView>(["overview", "sql", "notebooks", "volumes", "secrets", "insights"]);
 
 function normalizeView(v: string | undefined): WorkspaceView {
   if (v && VALID_VIEWS.has(v as WorkspaceView)) return v as WorkspaceView;

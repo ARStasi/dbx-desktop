@@ -5,6 +5,7 @@ import { InsightsView } from "../insights/InsightsView";
 import { displayName } from "../lib";
 import { NotebookView } from "../notebook/NotebookView";
 import { Overview } from "../Overview";
+import { SecretsView } from "../secrets/SecretsView";
 import { SqlView } from "../sql/SqlView";
 import { VolumesView } from "../volumes/VolumesView";
 import { connectWorkspace, useWorkspaceConnection } from "./connectionStore";
@@ -56,6 +57,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
   const canSQL = isViewVisible(ws, "sql", has);
   const canNotebooks = isViewVisible(ws, "notebooks", has);
   const canVolumes = isViewVisible(ws, "volumes", has);
+  const canSecrets = isViewVisible(ws, "secrets", has);
   const canInsights = isViewVisible(ws, "insights", has);
 
   // Track which heavy views have been opened for this workspace so results and
@@ -65,6 +67,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
     sql: view === "sql",
     notebooks: view === "notebooks",
     volumes: view === "volumes",
+    secrets: view === "secrets",
     insights: view === "insights",
   }));
 
@@ -78,11 +81,12 @@ export function WorkspacePane(props: WorkspacePaneProps) {
       (view === "sql" && !canSQL) ||
       (view === "notebooks" && !canNotebooks) ||
       (view === "volumes" && !canVolumes) ||
+      (view === "secrets" && !canSecrets) ||
       (view === "insights" && !canInsights)
     ) {
       props.onChangeView("overview");
     }
-  }, [view, canSQL, canNotebooks, canVolumes, canInsights, props.onChangeView]);
+  }, [view, canSQL, canNotebooks, canVolumes, canSecrets, canInsights, props.onChangeView]);
 
   const flushActive = view !== "overview";
   const isMac = navigator.userAgent.includes("Mac");
@@ -152,6 +156,11 @@ export function WorkspacePane(props: WorkspacePaneProps) {
           {canVolumes && (
             <button role="tab" aria-selected={view === "volumes"} onClick={() => props.onChangeView("volumes")}>
               Volumes
+            </button>
+          )}
+          {canSecrets && (
+            <button role="tab" aria-selected={view === "secrets"} onClick={() => props.onChangeView("secrets")}>
+              Secrets
             </button>
           )}
           {canInsights && (
@@ -249,6 +258,7 @@ export function WorkspacePane(props: WorkspacePaneProps) {
             visible={visible && view === "notebooks"}
             authEpoch={authEpoch}
             includeVolumes={canVolumes}
+            includeSecrets={canSecrets}
             openRequest={props.completion?.kind === "notebooks" && props.completion.profile === profile ? props.completion : null}
             onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
             onGraduateFile={props.onGraduateFile}
@@ -265,6 +275,12 @@ export function WorkspacePane(props: WorkspacePaneProps) {
             openPath={props.volumeTarget?.profile === profile ? props.volumeTarget : null}
             onOpenInSQL={(sql) => props.onOpenInSQL(sql)}
           />
+        </div>
+      )}
+
+      {openedViews.secrets && canSecrets && (
+        <div key={`sec:${profile}:${authEpoch}`} className="content flush" hidden={view !== "secrets"}>
+          <SecretsView workspace={ws} visible={visible && view === "secrets"} authEpoch={authEpoch} />
         </div>
       )}
 

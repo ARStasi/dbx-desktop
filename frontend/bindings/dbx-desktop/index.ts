@@ -10,6 +10,7 @@ import * as InsightsService from "./insightsservice.js";
 import * as NotebookService from "./notebookservice.js";
 import * as ProjectService from "./projectservice.js";
 import * as SQLService from "./sqlservice.js";
+import * as SecretService from "./secretservice.js";
 import * as VolumeService from "./volumeservice.js";
 import * as WorkspaceService from "./workspaceservice.js";
 export {
@@ -22,6 +23,7 @@ export {
     NotebookService,
     ProjectService,
     SQLService,
+    SecretService,
     VolumeService,
     WorkspaceService
 };
@@ -34,6 +36,8 @@ export type {
     Cluster,
     Completion,
     ConnectionInfo,
+    CreateSecretInput,
+    CreateSecretResult,
     DeleteResult,
     DesktopState,
     FailedRun,
@@ -44,12 +48,16 @@ export type {
     GraduateResult,
     InsightParams,
     InsightResult,
+    LocalSecretSnippets,
     LocalUploadPlan,
     NotebookTab,
     NotebookViewState,
     Overview,
+    PrincipalOption,
+    PrincipalSearchResult,
     ProjectDetail,
     ProjectFileContent,
+    ProjectSecretStatus,
     ProjectSummary,
     PromotionPRResult,
     PushResult,
@@ -57,9 +65,16 @@ export type {
     RecentWorkspaceFile,
     RemoteFile,
     SQLWorkspaceState,
+    SecretGrantEntry,
+    SecretPermissions,
+    SecretState,
+    SecretSummary,
+    ShareSecretInput,
+    ShareSecretResult,
     TableRef,
     TransferProgress,
     TransferSummary,
+    UpdateSecretInput,
     VolumeEntry,
     VolumeItemRef,
     VolumeState,

@@ -138,6 +138,15 @@ type VolumePrefs struct {
 	Bookmarks []string `json:"bookmarks,omitempty"`
 }
 
+// SecretsPrefs remembers the non-secret Unity Catalog secrets navigation defaults
+// for one profile (default catalog/schema and pinned schemas). It never stores
+// secret values.
+type SecretsPrefs struct {
+	DefaultCatalog string            `json:"defaultCatalog,omitempty"`
+	DefaultSchema  string            `json:"defaultSchema,omitempty"`
+	PinnedSchemas  []CatalogFavorite `json:"pinnedSchemas,omitempty"`
+}
+
 // DesktopPrefs applies to the whole app, across workspaces.
 type DesktopPrefs struct {
 	KeepInTray    bool `json:"keepInTray"`
@@ -172,6 +181,7 @@ type data struct {
 	Catalogs   map[string]CatalogPrefs  `json:"catalogs,omitempty"`
 	Notebooks  map[string]NotebookState `json:"notebooks,omitempty"`
 	Volumes    map[string]VolumePrefs   `json:"volumes,omitempty"`
+	Secrets    map[string]SecretsPrefs  `json:"secrets,omitempty"`
 	CloudWatch map[string][]string      `json:"cloudWatch,omitempty"`
 	Desktop    *DesktopPrefs            `json:"desktop,omitempty"`
 	Explorer   *ExplorerPrefs           `json:"explorer,omitempty"`
@@ -680,6 +690,7 @@ func (s *Store) read() (data, error) {
 		Catalogs:   map[string]CatalogPrefs{},
 		Notebooks:  map[string]NotebookState{},
 		Volumes:    map[string]VolumePrefs{},
+		Secrets:    map[string]SecretsPrefs{},
 	}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -705,6 +716,9 @@ func (s *Store) read() (data, error) {
 	}
 	if d.Volumes == nil {
 		d.Volumes = map[string]VolumePrefs{}
+	}
+	if d.Secrets == nil {
+		d.Secrets = map[string]SecretsPrefs{}
 	}
 	return d, nil
 }
@@ -812,6 +826,7 @@ func (s *Store) Forget(profile string) error {
 	delete(d.Catalogs, profile)
 	delete(d.Notebooks, profile)
 	delete(d.Volumes, profile)
+	delete(d.Secrets, profile)
 	if d.Active == profile {
 		d.Active = ""
 	}
@@ -952,6 +967,30 @@ func (s *Store) SetVolumes(profile string, p VolumePrefs) error {
 		delete(d.Volumes, profile)
 	} else {
 		d.Volumes[profile] = p
+	}
+	return s.write(d)
+}
+
+// Secrets returns the saved Unity Catalog secrets navigation defaults for a profile.
+func (s *Store) Secrets(profile string) (SecretsPrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	return d.Secrets[profile], err
+}
+
+// SetSecrets saves the non-secret Unity Catalog secrets navigation defaults for a profile.
+func (s *Store) SetSecrets(profile string, p SecretsPrefs) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	if p.DefaultCatalog == "" && p.DefaultSchema == "" && len(p.PinnedSchemas) == 0 {
+		delete(d.Secrets, profile)
+	} else {
+		d.Secrets[profile] = p
 	}
 	return s.write(d)
 }

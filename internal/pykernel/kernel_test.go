@@ -2,7 +2,10 @@ package pykernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -168,5 +171,63 @@ func TestKernelCancelBlockingCall(t *testing.T) {
 	}
 	if !k.Alive() {
 		t.Fatal("the session should survive a cancel")
+	}
+}
+
+func TestKernelUCSecretsAndRedaction(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/2.1/unity-catalog/secrets", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("catalog_name") != "main" || r.URL.Query().Get("schema_name") != "team" {
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"secrets": []map[string]any{
+				{"name": "api_key", "full_name": "main.team.api_key", "comment": "Shared key"},
+			},
+		})
+	})
+	mux.HandleFunc("/api/2.1/unity-catalog/secrets/main.team.api_key", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("include_value") != "true" {
+			http.Error(w, "expected include_value=true", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":            "api_key",
+			"full_name":       "main.team.api_key",
+			"effective_value": "super-secret-token-999",
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	t.Setenv("DBX_UC_SECRETS_BASE_URL", srv.URL)
+	k := startTest(t)
+
+	// Listing UC secrets works via catalog & schema kwargs.
+	o := run(t, k, "[s.key for s in dbutils.secrets.list(catalog='main', schema='team')]")
+	if o.Status != "finished" || o.Text != "['api_key']" {
+		t.Fatalf("list failed: %+v", o)
+	}
+
+	// Reading UC secret works in Python and printing it is automatically redacted.
+	o = run(t, k, "val = dbutils.secrets.get(catalog='main', schema='team', key='api_key')\nprint('token=' + val)\nlen(val)")
+	if o.Status != "finished" {
+		t.Fatalf("get failed: %+v", o)
+	}
+	if strings.Contains(o.Text, "super-secret-token-999") {
+		t.Fatalf("secret leaked in stdout: %q", o.Text)
+	}
+	if !strings.Contains(o.Text, "token=[REDACTED]") || !strings.Contains(o.Text, "22") {
+		t.Fatalf("expected redacted token and real length 22, got %q", o.Text)
+	}
+
+	// Secret values are also scrubbed from error tracebacks.
+	o = run(t, k, "raise RuntimeError('failed with ' + val)")
+	if o.Status != "error" || strings.Contains(o.Error, "super-secret-token-999") || strings.Contains(o.Detail, "super-secret-token-999") {
+		t.Fatalf("secret leaked in error: %+v", o)
+	}
+	if !strings.Contains(o.Error, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in error, got %q", o.Error)
 	}
 }

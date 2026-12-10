@@ -18,19 +18,24 @@ import (
 // directly, not through the SDK's all-in-one WorkspaceClient, keeps every
 // unused Databricks service out of the binary.
 type apiClients struct {
-	api        *client.DatabricksClient
-	me         *iam.CurrentUserAPI
-	jobs       *jobs.JobsAPI
-	warehouses *sql.WarehousesAPI
-	catalogs   *catalog.CatalogsAPI
-	metastores *catalog.MetastoresAPI
-	schemas    *catalog.SchemasAPI
-	tables     *catalog.TablesAPI
-	volumes    *catalog.VolumesAPI
-	files      *files.FilesAPI
-	workspace  *workspace.WorkspaceAPI
-	repos      *workspace.ReposAPI
-	clusters   *compute.ClustersAPI
+	api               *client.DatabricksClient
+	me                *iam.CurrentUserAPI
+	users             *iam.UsersV2API
+	groups            *iam.GroupsV2API
+	servicePrincipals *iam.ServicePrincipalsV2API
+	jobs              *jobs.JobsAPI
+	warehouses        *sql.WarehousesAPI
+	catalogs          *catalog.CatalogsAPI
+	metastores        *catalog.MetastoresAPI
+	schemas           *catalog.SchemasAPI
+	tables            *catalog.TablesAPI
+	volumes           *catalog.VolumesAPI
+	secretsUC         *catalog.SecretsUcAPI
+	grants            *catalog.GrantsAPI
+	files             *files.FilesAPI
+	workspace         *workspace.WorkspaceAPI
+	repos             *workspace.ReposAPI
+	clusters          *compute.ClustersAPI
 }
 
 // clientPool caches one set of API clients per profile, shared by services.
@@ -65,19 +70,24 @@ func (p *clientPool) get(profile string) (*apiClients, error) {
 		return nil, err
 	}
 	c := &apiClients{
-		api:        api,
-		me:         iam.NewCurrentUser(api),
-		jobs:       jobs.NewJobs(api),
-		warehouses: sql.NewWarehouses(api),
-		catalogs:   catalog.NewCatalogs(api),
-		metastores: catalog.NewMetastores(api),
-		schemas:    catalog.NewSchemas(api),
-		tables:     catalog.NewTables(api),
-		volumes:    catalog.NewVolumes(api),
-		files:      files.NewFiles(api),
-		workspace:  workspace.NewWorkspace(api),
-		repos:      workspace.NewRepos(api),
-		clusters:   compute.NewClusters(api),
+		api:               api,
+		me:                iam.NewCurrentUser(api),
+		users:             iam.NewUsersV2(api),
+		groups:            iam.NewGroupsV2(api),
+		servicePrincipals: iam.NewServicePrincipalsV2(api),
+		jobs:              jobs.NewJobs(api),
+		warehouses:        sql.NewWarehouses(api),
+		catalogs:          catalog.NewCatalogs(api),
+		metastores:        catalog.NewMetastores(api),
+		schemas:           catalog.NewSchemas(api),
+		tables:            catalog.NewTables(api),
+		volumes:           catalog.NewVolumes(api),
+		secretsUC:         catalog.NewSecretsUc(api),
+		grants:            catalog.NewGrants(api),
+		files:             files.NewFiles(api),
+		workspace:         workspace.NewWorkspace(api),
+		repos:             workspace.NewRepos(api),
+		clusters:          compute.NewClusters(api),
 	}
 	p.clients[profile] = c
 	return c, nil

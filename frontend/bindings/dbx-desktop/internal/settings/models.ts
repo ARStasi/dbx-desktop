@@ -113,6 +113,17 @@ export interface ProjectEntry {
 }
 
 /**
+ * SecretsPrefs remembers the non-secret Unity Catalog secrets navigation defaults
+ * for one profile (default catalog/schema and pinned schemas). It never stores
+ * secret values.
+ */
+export interface SecretsPrefs {
+    "defaultCatalog"?: string;
+    "defaultSchema"?: string;
+    "pinnedSchemas"?: CatalogFavorite[] | null;
+}
+
+/**
  * SecurityPrefs stores per-workspace safety and guardrail preferences.
  * When Customized is false, effective defaults derive from WorkspaceMeta.Prod.
  */

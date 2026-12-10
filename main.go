@@ -42,6 +42,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	secretsService := NewSecretService(workspaces)
 	accessService := NewAccessService(workspaces)
 	projectService := NewProjectService(workspaces)
 	gitService := NewGitService(workspaces, projectService)
@@ -59,6 +60,7 @@ func main() {
 			application.NewService(sqlService),
 			application.NewService(notebooks),
 			application.NewService(volumes),
+			application.NewService(secretsService),
 			application.NewService(NewCloudStatusService(workspaces)),
 			application.NewService(accessService),
 			application.NewService(NewInsightsService(workspaces, accessService)),

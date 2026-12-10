@@ -30,6 +30,9 @@ import * as projects$0 from "./internal/projects/models.js";
 import * as queries$0 from "./internal/queries/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as secrets$0 from "./internal/secrets/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as settings$0 from "./internal/settings/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -164,6 +167,38 @@ export interface ConnectionInfo {
     "user"?: string;
     "error"?: string;
     "checkedAt": number;
+}
+
+/**
+ * CreateSecretInput holds fields for creating a new Unity Catalog secret and
+ * optionally sharing it with a corporate user, group, or service principal.
+ */
+export interface CreateSecretInput {
+    "catalog": string;
+    "schema": string;
+    "name": string;
+    "value": string;
+    "comment": string;
+
+    /**
+     * Unix ms; 0 means no expiry
+     */
+    "expireTime": number;
+    "sharePrincipal": string;
+    "sharePrivileges": string[] | null;
+    "includeParentUse": boolean;
+}
+
+/**
+ * CreateSecretResult returns the created secret metadata and any non-fatal
+ * sharing warnings (for example when the user can create the secret but cannot
+ * grant USE CATALOG on the parent catalog).
+ */
+export interface CreateSecretResult {
+    "secret": SecretSummary;
+    "shareApplied": boolean;
+    "shareWarnings": string[] | null;
+    "grantSql": string;
 }
 
 /**
@@ -311,6 +346,15 @@ export interface InsightResult {
 }
 
 /**
+ * LocalSecretSnippets holds copyable zero-.env loaders for local code and shells.
+ */
+export interface LocalSecretSnippets {
+    "python": string;
+    "bash": string;
+    "powerShell": string;
+}
+
+/**
  * LocalUploadPlan summarizes a local selection before uploading it to a volume.
  */
 export interface LocalUploadPlan {
@@ -392,6 +436,35 @@ export interface Overview {
 }
 
 /**
+ * PrincipalOption is a user, group, or service principal suggested when sharing.
+ */
+export interface PrincipalOption {
+    /**
+     * Principal identifier used in UC GRANTs
+     */
+    "name": string;
+
+    /**
+     * Human-friendly display label
+     */
+    "displayName": string;
+
+    /**
+     * "group" | "user" | "service_principal"
+     */
+    "kind": string;
+}
+
+/**
+ * PrincipalSearchResult returns directory suggestions when SCIM listing is permitted.
+ */
+export interface PrincipalSearchResult {
+    "items": PrincipalOption[] | null;
+    "searchable": boolean;
+    "note"?: string;
+}
+
+/**
  * ProjectDetail is the full state for one opened local project.
  */
 export interface ProjectDetail {
@@ -414,6 +487,21 @@ export interface ProjectFileContent {
     "name": string;
     "kind": string;
     "content": string;
+}
+
+/**
+ * ProjectSecretStatus reports whether a project manifest secret exists and is
+ * accessible in the active stage workspace.
+ */
+export interface ProjectSecretStatus {
+    "entry": secrets$0.ResolvedEntry;
+
+    /**
+     * "ready" | "missing" | "denied" | "unresolved" | "error"
+     */
+    "status": string;
+    "detail": string;
+    "summary"?: SecretSummary | null;
 }
 
 /**
@@ -534,6 +622,85 @@ export interface SQLWorkspaceState {
 }
 
 /**
+ * SecretGrantEntry describes one privilege granted directly or via inheritance.
+ */
+export interface SecretGrantEntry {
+    "principal": string;
+    "privilege": string;
+    "inherited": boolean;
+    "inheritedFromType": string;
+    "inheritedFromName": string;
+}
+
+/**
+ * SecretPermissions lists direct and effective UC grants on a secret or schema.
+ */
+export interface SecretPermissions {
+    "securableType": string;
+    "fullName": string;
+    "direct": SecretGrantEntry[] | null;
+    "effective": SecretGrantEntry[] | null;
+    "grantSql": string;
+    "error"?: string;
+}
+
+/**
+ * SecretState is the initial non-secret navigation state for the Secrets view.
+ */
+export interface SecretState {
+    "defaultCatalog": string;
+    "defaultSchema": string;
+    "pinnedSchemas": settings$0.CatalogFavorite[] | null;
+    "catalogPrefs": settings$0.CatalogPrefs;
+}
+
+/**
+ * SecretSummary describes metadata for one Unity Catalog secret.
+ * It NEVER carries the secret value.
+ */
+export interface SecretSummary {
+    "name": string;
+    "catalog": string;
+    "schema": string;
+    "fullName": string;
+    "comment": string;
+    "owner": string;
+    "effectiveOwner": string;
+    "createdBy": string;
+    "updatedBy": string;
+    "createTime": number;
+    "updateTime": number;
+    "expireTime": number;
+}
+
+/**
+ * ShareSecretInput grants access to a secret (or schema) for a teammate or group.
+ */
+export interface ShareSecretInput {
+    "catalog": string;
+    "schema": string;
+
+    /**
+     * Empty means share at the schema level
+     */
+    "name": string;
+    "principal": string;
+    "privileges": string[] | null;
+    "includeParentUse": boolean;
+}
+
+/**
+ * ShareSecretResult summarizes what grants succeeded and any parent grants that
+ * need an admin (with ready-to-copy SQL).
+ */
+export interface ShareSecretResult {
+    "applied": string[] | null;
+    "warnings": string[] | null;
+    "grantSql": string;
+    "permissions": SecretPermissions;
+}
+
+/**
  * TableRef is a table or view in a schema.
  */
 export interface TableRef {
@@ -578,6 +745,25 @@ export interface TransferSummary {
     "localPath"?: string;
     "errors": string[] | null;
     "cancelled": boolean;
+}
+
+/**
+ * UpdateSecretInput updates a secret's value (rotation), comment, owner, or expiry.
+ */
+export interface UpdateSecretInput {
+    "fullName": string;
+    "updateValue": boolean;
+    "value": string;
+    "updateComment": boolean;
+    "comment": string;
+    "updateOwner": boolean;
+    "owner": string;
+    "updateExpiry": boolean;
+
+    /**
+     * Unix ms; 0 clears expiry when UpdateExpiry is true
+     */
+    "expireTime": number;
 }
 
 /**

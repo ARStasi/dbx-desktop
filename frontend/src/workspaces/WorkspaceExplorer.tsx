@@ -718,6 +718,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     const canSQL = isViewVisible(ws, "sql", hasCap);
     const canNotebooks = isViewVisible(ws, "notebooks", hasCap);
     const canVolumes = isViewVisible(ws, "volumes", hasCap);
+    const canSecrets = isViewVisible(ws, "secrets", hasCap);
     const canInsights = isViewVisible(ws, "insights", hasCap);
     const catsOpen = !!catalogOpenByWs[profile];
     const isWsDropTarget = dragOverWsProfile === profile && dragPayload?.kind === "workspace";
@@ -874,6 +875,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                   ["sql", "SQL", canSQL],
                   ["notebooks", "Notebooks", canNotebooks],
                   ["volumes", "Volumes", canVolumes],
+                  ["secrets", "Secrets", canSecrets],
                   ["insights", "Insights", canInsights],
                 ] as [WorkspaceView, string, boolean][]
               )

@@ -51,9 +51,10 @@ import {
   PromotePRDialog,
 } from "./ProjectDialogs";
 import { JobResourceEditor, PipelineResourceEditor } from "./ResourceEditors";
+import { ProjectSecretsPanel } from "../secrets/ProjectSecretsPanel";
 import "./projects.css";
 
-type SideTab = "files" | "resources" | "git" | "ci";
+type SideTab = "files" | "resources" | "secrets" | "git" | "ci";
 type ActiveEditor =
   | { kind: "file"; file: ProjectFileContent }
   | { kind: "job"; job: JobResource }
@@ -153,6 +154,7 @@ export function ProjectsView(props: {
   const [dirty, setDirty] = useState(false);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [currentBranch, setCurrentBranch] = useState("main");
 
   // Local IDE execution state (reusing SQLService & NotebookService)
@@ -773,6 +775,17 @@ export function ProjectsView(props: {
         </div>
       )}
 
+      {notice && (
+        <div style={{ padding: "8px 16px 0" }}>
+          <div className="banner">
+            <span>{notice}</span>
+            <button type="button" className="btn small" onClick={() => setNotice("")}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div style={{ padding: "8px 16px 0" }}>
           <div className="notice error" role="alert">
@@ -808,6 +821,7 @@ export function ProjectsView(props: {
                 [
                   ["files", "Files"],
                   ["resources", "Lakeflow"],
+                  ["secrets", "Secrets"],
                   ["git", "Git"],
                   ["ci", "CI / PRs"],
                 ] as [SideTab, string][]
@@ -919,6 +933,36 @@ export function ProjectsView(props: {
                     </div>
                   ))}
                 </div>
+              )}
+
+              {sideTab === "secrets" && (
+                <ProjectSecretsPanel
+                  projectPath={detail.entry.path}
+                  stageLabel={activeStage?.label || activeStage?.name || "Stage"}
+                  profile={activeProfile}
+                  stageVars={{
+                    ...(activeStage?.variables ?? {}),
+                    ...(activeStage?.catalog ? { catalog: activeStage.catalog, "stage.catalog": activeStage.catalog } : {}),
+                    ...(activeStage?.schema ? { schema: activeStage.schema, "stage.schema": activeStage.schema } : {}),
+                  }}
+                  readOnly={!!activeSec?.readOnly}
+                  canInsert={editor?.kind === "file" && (editor.file.kind === "notebook" || editor.file.kind === "python")}
+                  onInsertSnippet={(code) => {
+                    if (editor?.kind !== "file") return;
+                    if (editor.file.kind === "python") {
+                      scriptEditorRef.current?.insert(code, true);
+                      setDirty(true);
+                    } else if (editor.file.kind === "notebook") {
+                      setCells((cur) => {
+                        const next = [...cur, newCell(code)];
+                        setContent(serializeNotebook(next));
+                        return next;
+                      });
+                      setDirty(true);
+                    }
+                  }}
+                  onNotice={(msg) => setNotice(msg)}
+                />
               )}
 
               {(sideTab === "git" || sideTab === "ci") && (

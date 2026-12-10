@@ -39,6 +39,7 @@ const ALL_CONFIGURABLE_VIEWS: { id: Exclude<WorkspaceView, "overview">; label: s
   { id: "sql", label: "SQL", desc: "SQL scratchpad, catalog browser, and query history" },
   { id: "notebooks", label: "Notebooks", desc: "Python & SQL notebooks on clusters or serverless" },
   { id: "volumes", label: "Volumes", desc: "Unity Catalog volumes file manager" },
+  { id: "secrets", label: "Secrets", desc: "Unity Catalog secrets, team sharing, and notebook/local snippets" },
   { id: "insights", label: "Insights", desc: "Cost, query performance, job reliability, and audit reports" },
 ];
 

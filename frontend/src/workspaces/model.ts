@@ -7,7 +7,7 @@ import type {
 } from "../../bindings/dbx-desktop/internal/settings/models";
 import type { Risk } from "../sqlsplit";
 
-export type WorkspaceView = "overview" | "sql" | "notebooks" | "volumes" | "insights";
+export type WorkspaceView = "overview" | "sql" | "notebooks" | "volumes" | "secrets" | "insights";
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "expired" | "error";
 
@@ -283,6 +283,7 @@ export function isViewVisible(
   if (hidden.includes(view)) return false;
   if (view === "sql") return hasCapability("sql");
   if (view === "volumes") return hasCapability("volumes");
+  if (view === "secrets") return hasCapability("secrets");
   if (view === "insights") return hasCapability("insights", true);
   return true;
 }

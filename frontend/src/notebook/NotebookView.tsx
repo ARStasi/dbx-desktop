@@ -3,6 +3,7 @@ import { Events } from "@wailsio/runtime";
 import {
   NotebookService,
   DesktopService,
+  SecretService,
   type Completion,
   type CellRun,
   type Cluster,
@@ -20,6 +21,9 @@ import { effectiveSecurity, isSqlBlocked, needsSqlConfirm, requiresTypedConfirma
 import { catalogSnippet, type CatalogItem } from "../sql/catalogs";
 import { CatalogTree } from "../sql/CatalogTree";
 import { HistoryPanel } from "../sql/HistoryPanel";
+import { pythonDbutilsSnippet } from "../secrets/model";
+import { NotebookSecretsPanel } from "../secrets/NotebookSecretsPanel";
+import { CreateSecretDialog } from "../secrets/SecretDialogs";
 import { PlaceBanner, ScratchPanel, TagBar } from "../sql/ScratchFiles";
 import { DeleteDialog } from "../sql/SqlView";
 import { ConflictDialog, ConvertToLocalDialog, NOTEBOOKS, SaveToWorkspaceDialog, WorkspacePanel, WsIcon } from "../sql/WorkspaceFiles";
@@ -75,10 +79,11 @@ function scriptRunKey(path: string): string {
   return `script:${path}`;
 }
 
-type Side = "catalog" | "scratch" | "workspace" | "history";
+type Side = "catalog" | "secrets" | "scratch" | "workspace" | "history";
 
 const SIDE_LABELS: Record<Side, string> = {
   catalog: "Catalog",
+  secrets: "Secrets",
   scratch: "Scratch",
   workspace: "Workspace",
   history: "History",
@@ -102,6 +107,7 @@ type Ask =
   | { kind: "conflict"; path: string; missing: boolean }
   | { kind: "revert"; path: string }
   | { kind: "delete"; paths: string[] }
+  | { kind: "quick-secret"; catalog: string; schema: string }
   | null;
 
 const SAVE_DELAY_MS = 700;
@@ -173,6 +179,7 @@ export function NotebookView(props: {
   visible: boolean;
   authEpoch?: number;
   includeVolumes?: boolean;
+  includeSecrets?: boolean;
   openRequest?: Completion | null;
   onOpenVolume?: (path: string) => void;
   onGraduateFile?: (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => void;
@@ -1420,6 +1427,43 @@ export function NotebookView(props: {
     setEditingMd((s) => new Set([...s, target.id]));
   };
 
+  const insertSecretSnippet = (code: string) => {
+    if (!activeTab) return;
+    if (activeTab.format === "script") {
+      scriptEditor.current?.insert(code, true);
+      return;
+    }
+    const target = focusedCell ?? activeTab.cells[0];
+    if (!target) {
+      addCell(activeTab.path, activeTab.cells.length, code);
+      return;
+    }
+    const lang = languageOf(target.source);
+    const ed = editors.current.get(target.id);
+    if (lang === "python" && ed) {
+      ed.insert(code, true);
+      return;
+    }
+    const afterIdx = focusedCell ? focusedIndex + 1 : activeTab.cells.length;
+    addCell(activeTab.path, afterIdx, code);
+  };
+
+  const openQuickSecret = async () => {
+    try {
+      const st = await SecretService.State(profile).catch(() => null);
+      setAsk({
+        kind: "quick-secret",
+        catalog: st?.defaultCatalog ?? "",
+        schema: st?.defaultSchema ?? "",
+      });
+    } catch {
+      setAsk({ kind: "quick-secret", catalog: "", schema: "" });
+    }
+  };
+
+  const showSecrets = props.includeSecrets !== false;
+  const visibleSides = (Object.keys(SIDE_LABELS) as Side[]).filter((s) => s !== "secrets" || showSecrets);
+
   return (
     <div
       className={`sql notebook${genieOpen ? " with-genie" : ""}`}
@@ -1438,7 +1482,7 @@ export function NotebookView(props: {
           title="Drag to resize sidebar"
         />
         <div className="side-tabs" role="tablist">
-          {(Object.keys(SIDE_LABELS) as Side[]).map((s) => (
+          {visibleSides.map((s) => (
             <button key={s} role="tab" aria-selected={side === s} onClick={() => setSide(s)}>
               {SIDE_LABELS[s]}
             </button>
@@ -1453,6 +1497,16 @@ export function NotebookView(props: {
           onInsert={insertFromCatalog}
           onOpenVolume={props.onOpenVolume}
         />
+        {side === "secrets" && showSecrets && (
+          <NotebookSecretsPanel
+            profile={profile}
+            authEpoch={props.authEpoch}
+            readOnly={sec.readOnly}
+            visibility={ws.meta.visibility}
+            onInsertSnippet={insertSecretSnippet}
+            onNotice={setNotice}
+          />
+        )}
         {side === "workspace" && (
           <>
             <PlaceBanner kind="workspace" title="Workspace" detail={shortHost(ws.profile.host)}>
@@ -1722,6 +1776,15 @@ export function NotebookView(props: {
               onClick={() => (sec.confirmComputeStart ? setAsk({ kind: "start", cluster }) : startCluster(cluster))}
             >
               Start
+            </button>
+          )}
+          {showSecrets && !sec.readOnly && activeTab && (
+            <button
+              className="btn small"
+              onClick={openQuickSecret}
+              title="Add a new Unity Catalog secret and insert dbutils.secrets.get(...) into this notebook"
+            >
+              ＋ Secret
             </button>
           )}
           {activeTab && props.onGraduateFile && (
@@ -2332,6 +2395,25 @@ export function NotebookView(props: {
             const paths = ask.paths;
             setAsk(null);
             deleteFiles(paths);
+          }}
+        />
+      )}
+      {ask?.kind === "quick-secret" && (
+        <CreateSecretDialog
+          profile={profile}
+          initialCatalog={ask.catalog}
+          initialSchema={ask.schema}
+          visibility={ws.meta.visibility}
+          title="Add Unity Catalog secret & insert"
+          submitLabel="Create & insert"
+          onClose={() => setAsk(null)}
+          onCreated={(res) => {
+            setAsk(null);
+            insertSecretSnippet(pythonDbutilsSnippet(res.secret.catalog, res.secret.schema, res.secret.name));
+            const warn = res.shareWarnings?.length ? ` (${res.shareWarnings[0]})` : "";
+            setNotice(
+              `Created ${res.secret.fullName}${res.shareApplied ? " & shared" : ""} and inserted dbutils.secrets.get(...) into notebook.${warn}`,
+            );
           }}
         />
       )}
