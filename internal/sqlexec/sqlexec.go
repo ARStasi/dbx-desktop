@@ -52,22 +52,30 @@ type Result struct {
 }
 
 // Options customizes statement execution defaults (catalog, schema, row limit).
+type Parameter struct {
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
 type Options struct {
-	Catalog  string
-	Schema   string
-	RowLimit int
+	Parameters []Parameter
+	Catalog    string
+	Schema     string
+	RowLimit   int
 }
 
 type executeRequest struct {
-	Statement     string `json:"statement"`
-	WarehouseID   string `json:"warehouse_id"`
-	Catalog       string `json:"catalog,omitempty"`
-	Schema        string `json:"schema,omitempty"`
-	WaitTimeout   string `json:"wait_timeout"`
-	OnWaitTimeout string `json:"on_wait_timeout"`
-	Disposition   string `json:"disposition"`
-	Format        string `json:"format"`
-	RowLimit      int    `json:"row_limit"`
+	Parameters    []Parameter `json:"parameters,omitempty"`
+	Statement     string      `json:"statement"`
+	WarehouseID   string      `json:"warehouse_id"`
+	Catalog       string      `json:"catalog,omitempty"`
+	Schema        string      `json:"schema,omitempty"`
+	WaitTimeout   string      `json:"wait_timeout"`
+	OnWaitTimeout string      `json:"on_wait_timeout"`
+	Disposition   string      `json:"disposition"`
+	Format        string      `json:"format"`
+	RowLimit      int         `json:"row_limit"`
 }
 
 type chunk struct {
@@ -129,6 +137,7 @@ func run(ctx context.Context, d Doer, warehouseID, statement string, opts Option
 	}
 	var resp statementResponse
 	err := d.Do(ctx, http.MethodPost, statementsPath, jsonHeaders, nil, executeRequest{
+		Parameters:    opts.Parameters,
 		Statement:     statement,
 		WarehouseID:   warehouseID,
 		Catalog:       strings.TrimSpace(opts.Catalog),

@@ -13,6 +13,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as pykernel$0 from "./internal/pykernel/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as queries$0 from "./internal/queries/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -72,6 +75,10 @@ export function DeleteNotebooks(profile: string, paths: string[] | null): $Cance
  */
 export function EndSession(profile: string, notebookPath: string): $CancellablePromise<void> {
     return $Call.ByID(40120991, profile, notebookPath);
+}
+
+export function InspectSession(profile: string, user: string, workspaceID: string, path: string): $CancellablePromise<pykernel$0.Variable[] | null> {
+    return $Call.ByID(849837224, profile, user, workspaceID, path);
 }
 
 /**

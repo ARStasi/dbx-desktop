@@ -1,3 +1,4 @@
+import { enabled } from "../shared/features";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Events } from "@wailsio/runtime";
 import {
@@ -59,6 +60,7 @@ export function VolumesView(props: {
   authEpoch?: number;
   openPath?: { id: string; path: string } | null;
   onOpenInSQL: (sql: string, nameHint: string) => void;
+  onImport?: (path: string) => void;
 }) {
   const ws = props.workspace;
   const profile = ws.profile.name;
@@ -1341,6 +1343,12 @@ export function VolumesView(props: {
               >
                 <VolIcon kind="download" /> {menu.target.isDir ? "Download folder…" : "Download…"}
               </button>
+              {props.onImport && !isReadOnly && enabled("A4") && !ws.meta.visibility?.hiddenViews?.includes("sql") &&
+                !menu.target.isDir && /\.(csv|json|parquet)$/i.test(menu.target.path) && (
+                  <button type="button" role="menuitem" onClick={() => { props.onImport?.(menu.target!.path); setMenu(null); }}>
+                    <VolIcon kind="sql" /> Import as table…
+                  </button>
+                )}
               {!menu.target.isDir && fileKindInfo(false, menu.target.ext).queryable && (
                 <button
                   type="button"

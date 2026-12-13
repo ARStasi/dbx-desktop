@@ -13,6 +13,9 @@ export interface ScriptEditorHandle {
   selection(): string;
   replaceSelectionOrAll(text: string): void;
   runTarget(): string;
+  position(): {line:number;column:number};
+  goTo(line:number): void;
+  completeName(name:string): void;
   focus(): void;
   rename(oldKey: string, newKey: string): void;
   forget(key: string): void;
@@ -125,6 +128,27 @@ export const ScriptEditor = forwardRef<
       const sel = v.state.selection.main;
       if (!sel.empty) return v.state.sliceDoc(sel.from, sel.to).trim();
       return v.state.doc.toString().trim();
+    },
+    position() {
+      const v=view.current;
+      if (!v) return {line:1,column:0};
+      const pos=v.state.selection.main.head;
+      const line=v.state.doc.lineAt(pos);
+      return {line:line.number,column:Array.from(v.state.sliceDoc(line.from,pos)).length};
+    },
+    goTo(line) {
+      const v=view.current;
+      if(!v||line<1||line>v.state.doc.lines)return;
+      v.dispatch({selection:{anchor:v.state.doc.line(line).from},scrollIntoView:true});
+      v.focus();
+    },
+    completeName(name) {
+      const v=view.current;
+      if(!v)return;
+      const end=v.state.selection.main.head;
+      const prefix=v.state.sliceDoc(v.state.doc.lineAt(end).from,end).match(/[a-zA-Z0-9_]*$/)?.[0]??"";
+      v.dispatch({changes:{from:end-prefix.length,to:end,insert:name},selection:{anchor:end-prefix.length+name.length},scrollIntoView:true});
+      v.focus();
     },
     focus() {
       view.current?.focus();

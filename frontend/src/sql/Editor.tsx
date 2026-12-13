@@ -1,3 +1,4 @@
+import { catalogCompletion, type CompletionScope } from "./completion";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { basicSetup } from "codemirror";
 import { Annotation, EditorState, Prec } from "@codemirror/state";
@@ -99,6 +100,7 @@ export const Editor = forwardRef<
     docKey: string;
     /** The document's text, used only the first time a key is shown. */
     initial: string;
+    completion?: CompletionScope;
     onChange: (docKey: string, text: string) => void;
     onSelectionChange?: (hasSelection: boolean) => void;
     onRun: () => void;
@@ -141,6 +143,7 @@ export const Editor = forwardRef<
           }),
         ),
         basicSetup,
+        catalogCompletion(() => cb.current.completion),
         sql({ dialect, upperCaseKeywords: true }),
         syntaxHighlighting(highlight),
         theme,

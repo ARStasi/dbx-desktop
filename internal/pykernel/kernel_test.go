@@ -231,3 +231,33 @@ func TestKernelUCSecretsAndRedaction(t *testing.T) {
 		t.Fatalf("expected [REDACTED] in error, got %q", o.Error)
 	}
 }
+
+func TestInspectNeverRendersOrStarts(t *testing.T) {
+	p := NewPool()
+	ctx := context.Background()
+	if _, err := p.Inspect(ctx, "nb", "alice"); err == nil {
+		t.Fatal("unexpected session")
+	}
+	k := startTest(t)
+	e := p.get("nb")
+	e.spec = "alice"
+	e.kernel = k
+	run(t, k, `class Example:
+    def __repr__(self):
+        raise RuntimeError("repr")
+    def __str__(self):
+        raise RuntimeError("str")
+obj = Example()
+private_value = "never include this"`)
+	if _, err := p.Inspect(ctx, "nb", "bob"); err == nil {
+		t.Fatal("crossed identity")
+	}
+	vars, err := p.Inspect(ctx, "nb", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(vars)
+	if !strings.Contains(string(data), `"name":"obj","type":"Example"`) || strings.Contains(string(data), "never include") {
+		t.Fatal(string(data))
+	}
+}

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WorkspaceService, type Overview as OverviewData, type Workspace } from "../bindings/dbx-desktop";
+import { enabled } from "./shared/features";
+import { PerspectiveHome, type HomeActions } from "./shared/PerspectiveHome";
 import { AccessCard } from "./access/AccessCard";
 import type { CapabilityState } from "./access/useCapabilities";
 import { displayName, errorText, openExternal, relativeTime, stateLabel } from "./lib";
@@ -10,6 +12,9 @@ const REFRESH_MS = 60_000;
 
 export function Overview(props: {
   workspace: Workspace;
+  visible: boolean;
+  actions: HomeActions;
+  onOpenRun?: (id: string) => void;
   onSignIn: (ws: Workspace) => void;
   onConfigure?: (ws: Workspace) => void;
   authEpoch: number;
@@ -21,15 +26,15 @@ export function Overview(props: {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [, tick] = useState(0);
-  const current = useRef(profile);
-  current.current = profile;
+  const request = useRef(0);
 
   const load = useCallback(async () => {
+    const current = ++request.current;
     setLoading(true);
     try {
       const o = await WorkspaceService.Overview(profile);
       // Ignore a response for a workspace the user has already left.
-      if (current.current !== profile) return;
+      if (current !== request.current) return;
       setData(o);
       setError("");
       if (o.authError) {
@@ -39,26 +44,31 @@ export function Overview(props: {
         markConnected(profile, o.user);
       }
     } catch (e) {
-      if (current.current !== profile) return;
+      if (current !== request.current) return;
       const msg = errorText(e);
       setError(msg);
       markConnectionError(profile, msg, false);
     } finally {
-      if (current.current === profile) setLoading(false);
+      if (current === request.current) setLoading(false);
     }
   }, [profile]);
 
   useEffect(() => {
-    setData(null);
-    setError("");
-    load();
-    const refresh = setInterval(load, REFRESH_MS);
+    if (!props.visible) return;
+    const refreshNow = () => {
+      if (!document.hidden) load();
+    };
+    refreshNow();
+    document.addEventListener("visibilitychange", refreshNow);
+    const refresh = setInterval(refreshNow, REFRESH_MS);
     const clock = setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
+      request.current++;
+      document.removeEventListener("visibilitychange", refreshNow);
       clearInterval(refresh);
       clearInterval(clock);
     };
-  }, [load, props.authEpoch]);
+  }, [load, props.authEpoch, props.visible]);
 
   const failed = data?.failedRuns ?? [];
   const warehouses = data?.warehouses ?? [];
@@ -97,10 +107,14 @@ export function Overview(props: {
                 </span>
               ))}
               {(ws.meta.tags ?? []).map((t) => (
-                <span key={t} className="ws-attr-chip">#{t}</span>
+                <span key={t} className="ws-attr-chip">
+                  #{t}
+                </span>
               ))}
               {execDefaults.map((d) => (
-                <span key={d} className="ws-attr-chip mono">{d}</span>
+                <span key={d} className="ws-attr-chip mono">
+                  {d}
+                </span>
               ))}
             </div>
           )}
@@ -121,6 +135,15 @@ export function Overview(props: {
         </div>
       </div>
 
+      {enabled("X1") && (
+        <PerspectiveHome
+          ws={ws}
+          actions={props.actions}
+          access={props.capabilities}
+          failed={failed}
+          visible={props.visible}
+        />
+      )}
       {error && (
         <div className="notice error" role="alert">
           <span>{error}</span>
@@ -168,6 +191,11 @@ export function Overview(props: {
                         {r.message ? ` · ${r.message}` : ""}
                       </div>
                     </div>
+                    {props.onOpenRun && (
+                      <button className="btn small" onClick={() => props.onOpenRun?.(r.runId)}>
+                        Inspect
+                      </button>
+                    )}
                     {r.url && (
                       <button className="btn small" onClick={() => openExternal(r.url)}>
                         Open
@@ -210,7 +238,7 @@ export function Overview(props: {
         </div>
       )}
 
-      {data && !data.authError && <AccessCard state={props.capabilities} />}
+      {data && !data.authError && <AccessCard state={props.capabilities} workspace={ws} />}
     </div>
   );
 }

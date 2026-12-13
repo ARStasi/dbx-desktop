@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ProjectService, type ProjectSummary, type PromotionPRResult } from "../../bindings/dbx-desktop";
 import type { PipelineConfig, StageConfig } from "../../bindings/dbx-desktop/internal/projects/models";
+import { enabled } from "../shared/features";
 import { Modal } from "../dialogs";
 import { errorText, openExternal } from "../lib";
 import { STAGE_PRESETS } from "./model";
@@ -345,6 +346,11 @@ export function PipelineConfigDialog(props: {
                     <label>Target Schema</label>
                     <input value={st.schema ?? ""} onChange={(e) => updateStage(idx, { schema: e.target.value })} />
                   </div>
+                  {enabled("D2") && <div className="proj-field">
+                    <label>Required checks (comma separated)</label>
+                    <input defaultValue={st.requiredChecks?.join(", ") ?? ""} placeholder="pytest, row_count"
+                      onChange={(e)=>updateStage(idx,{requiredChecks:e.target.value.split(",").map(s=>s.trim()).filter(Boolean)})}/>
+                  </div>}
                   <div className="proj-field">
                     <label>GitHub Environment Gate</label>
                     <input

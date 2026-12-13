@@ -1,3 +1,4 @@
+import { catalogCompletion, type CompletionScope } from "../sql/completion";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { basicSetup } from "codemirror";
 import { Compartment, EditorState, Prec, type Extension } from "@codemirror/state";
@@ -48,6 +49,7 @@ export const CellEditor = forwardRef<
   CellEditorHandle,
   {
     initial: string;
+    completion?: CompletionScope;
     onChange: (text: string) => void;
     /** ⌘/Ctrl+Enter: run this cell. */
     onRun: () => void;
@@ -92,6 +94,7 @@ export const CellEditor = forwardRef<
             ]),
           ),
           basicSetup,
+          catalogCompletion(() => shownLang.current === "sql" ? cb.current.completion : undefined),
           keymap.of([indentWithTab]),
           lang.current.of(languageExtension(shownLang.current)),
           syntaxHighlighting(highlight),

@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import type { Completion, Workspace } from "../../bindings/dbx-desktop";
 import { useCapabilities } from "../access/useCapabilities";
+import type { HomeActions } from "../shared/PerspectiveHome";
+import { JobsView } from "../jobs/JobsView";
+import { DataExplorer } from "../data/DataExplorer";
+import { sameIdentity, type ResourceRef } from "../shared/resource";
 import { InsightsView } from "../insights/InsightsView";
 import { displayName } from "../lib";
 import { NotebookView } from "../notebook/NotebookView";
@@ -8,12 +12,15 @@ import { Overview } from "../Overview";
 import { SecretsView } from "../secrets/SecretsView";
 import { SqlView } from "../sql/SqlView";
 import { VolumesView } from "../volumes/VolumesView";
-import { connectWorkspace, useWorkspaceConnection } from "./connectionStore";
+import { connectWorkspace, markConnectionError, useWorkspaceConnection } from "./connectionStore";
 import { effectiveSecurity, isViewVisible, type WorkspaceView } from "./model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 export interface WorkspacePaneProps {
   workspace: Workspace;
+  target?: ResourceRef;
+  actions: HomeActions;
+  onBack?: () => void;
   workspaces: Workspace[];
   slot: "primary" | "split" | "hidden";
   otherPaneProfile?: string;
@@ -49,11 +56,50 @@ export function WorkspacePane(props: WorkspacePaneProps) {
   const profile = ws.profile.name;
   const visible = slot !== "hidden";
   const conn = useWorkspaceConnection(profile);
-  const capabilities = useCapabilities(profile, authEpoch);
+  const connected = conn.status === "connected";
+  const capabilities = useCapabilities(connected ? profile : undefined, authEpoch, conn.user);
+  const [workbook, setWorkbook] = useState<{ id: string; path: string }>();
+  const [source, setSource] = useState<{ id: string; path: string }>();
+  const [upload, setUpload] = useState<{ id: string; path: string }>();
+  const [search, setSearch] = useState<{ id: string; term: string }>();
+  const [run, setRun] = useState<ResourceRef>();
+  const [returnView, setReturnView] = useState<WorkspaceView>("overview");
+  const caps = capabilities.caps;
+  const verified = connected && caps && !caps.authError && caps.user === conn.user;
+  useEffect(() => {
+    if (
+      connected &&
+      caps &&
+      !capabilities.loading &&
+      ((caps.user && conn.user !== caps.user) ||
+        (caps.authError && /unauthorized|expired|401|invalid_grant/i.test(caps.authError)))
+    ) {
+      markConnectionError(profile, "Your identity changed or expired. Sign in to reconnect.", true);
+    }
+  }, [caps, connected, conn.user, profile, capabilities.loading]);
+  const principal = JSON.stringify([profile, authEpoch, conn.user, ws.profile.host]);
+  useEffect(() => {
+    setWorkbook(undefined);
+    setSource(undefined);
+    setUpload(undefined);
+    setSearch(undefined);
+    setRun(undefined);
+  }, [principal]);
+  const identity = JSON.stringify([profile, authEpoch, caps?.workspaceId, conn.user]);
   const { has } = capabilities;
 
   const sec = effectiveSecurity(ws.meta);
 
+  const canJobs = isViewVisible(ws, "jobs", has);
+  const openRun =
+    canJobs && verified && caps.workspaceId
+      ? (id: string) => {
+          setRun({ kind: "run", id, profile, user: conn.user, workspaceId: caps.workspaceId });
+          setReturnView(view);
+          props.onChangeView("jobs");
+        }
+      : undefined;
+  const canData = isViewVisible(ws, "data", has);
   const canSQL = isViewVisible(ws, "sql", has);
   const canNotebooks = isViewVisible(ws, "notebooks", has);
   const canVolumes = isViewVisible(ws, "volumes", has);
@@ -64,6 +110,8 @@ export function WorkspacePane(props: WorkspacePaneProps) {
   // sessions survive switching tabs within the workspace.
   const [openedViews, setOpenedViews] = useState<Record<WorkspaceView, boolean>>(() => ({
     overview: true,
+    jobs: view === "jobs",
+    data: view === "data",
     sql: view === "sql",
     notebooks: view === "notebooks",
     volumes: view === "volumes",
@@ -78,15 +126,29 @@ export function WorkspacePane(props: WorkspacePaneProps) {
   // Leave a view that became hidden by preference or missing permissions.
   useEffect(() => {
     if (
+      (view === "jobs" && !canJobs) ||
+      (view === "data" && !canData) ||
       (view === "sql" && !canSQL) ||
       (view === "notebooks" && !canNotebooks) ||
       (view === "volumes" && !canVolumes) ||
       (view === "secrets" && !canSecrets) ||
-      (view === "insights" && !canInsights)
+      (view === "insights" && connected && !!caps && !canInsights)
     ) {
       props.onChangeView("overview");
     }
-  }, [view, canSQL, canNotebooks, canVolumes, canSecrets, canInsights, props.onChangeView]);
+  }, [
+    view,
+    canJobs,
+    canData,
+    canSQL,
+    canNotebooks,
+    canVolumes,
+    canSecrets,
+    canInsights,
+    connected,
+    caps,
+    props.onChangeView,
+  ]);
 
   const flushActive = view !== "overview";
   const isMac = navigator.userAgent.includes("Mac");
@@ -143,6 +205,16 @@ export function WorkspacePane(props: WorkspacePaneProps) {
           <button role="tab" aria-selected={view === "overview"} onClick={() => props.onChangeView("overview")}>
             Overview
           </button>
+          {canJobs && (
+            <button role="tab" aria-selected={view === "jobs"} onClick={() => props.onChangeView("jobs")}>
+              Jobs &amp; Pipelines
+            </button>
+          )}
+          {canData && (
+            <button role="tab" aria-selected={view === "data"} onClick={() => props.onChangeView("data")}>
+              Data Explorer
+            </button>
+          )}
           {canSQL && (
             <button role="tab" aria-selected={view === "sql"} onClick={() => props.onChangeView("sql")}>
               SQL
@@ -236,75 +308,184 @@ export function WorkspacePane(props: WorkspacePaneProps) {
         </div>
       </header>
 
-      {openedViews.sql && canSQL && (
-        <div key={`sql:${profile}:${authEpoch}`} className="content flush" hidden={view !== "sql"}>
-          <SqlView
-            workspace={ws}
-            visible={visible && view === "sql"}
-            authEpoch={authEpoch}
-            includeVolumes={canVolumes}
-            openRequest={props.completion?.kind === "sql" && props.completion.profile === profile ? props.completion : null}
-            draftQuery={props.sqlDraft?.profile === profile ? props.sqlDraft : null}
-            onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
-            onGraduateFile={props.onGraduateFile}
-          />
+      {!connected ? (
+        <div className="content">
+          <div className="page">
+            <h1>{displayName(ws)}</h1>
+            <p role="status">
+              {conn.error || (conn.status === "connecting" ? "Connecting…" : "This workspace is offline.")}
+            </p>
+            {conn.status !== "connecting" && (
+              <button className="btn primary" onClick={() => connectWorkspace(profile, true)}>
+                Connect
+              </button>
+            )}
+            {conn.status === "expired" && (
+              <button className="btn" onClick={() => props.onSignIn(ws)}>
+                Sign in
+              </button>
+            )}
+          </div>
         </div>
-      )}
+      ) : (
+        <>
+          {(view === "data" || view === "jobs") && !verified && (
+            <div className="content">
+              <div className="empty" role="status">
+                {capabilities.loading
+                  ? "Checking your access…"
+                  : caps?.authError || capabilities.error || "Reconnect to verify the signed-in user."}
+                {!capabilities.loading && (
+                  <button className="btn" onClick={capabilities.recheck}>
+                    Retry
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {openedViews.jobs && canJobs && verified && (
+            <div key={"jobs" + identity} className="content" hidden={view !== "jobs"}>
+              <JobsView
+                workspace={ws}
+                visible={visible && view === "jobs"}
+                target={
+                  props.target && sameIdentity(props.target, caps)
+                    ? props.target
+                    : run && sameIdentity(run, caps)
+                      ? run
+                      : undefined
+                }
+                onBack={props.onBack ?? (() => props.onChangeView(returnView))}
+                onOpenNotebook={
+                  canNotebooks
+                    ? (path) => {
+                        setSource({ id: crypto.randomUUID(), path });
+                        props.onChangeView("notebooks");
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
+          {openedViews.data && canData && verified && (
+            <div key={"data" + identity} className="content" hidden={view !== "data"}>
+              <DataExplorer
+                onOpenRun={openRun}
+                importPath={upload?.path}
+                importId={upload?.id}
+                workspace={ws}
+                visible={visible && view === "data"}
+                search={search?.term}
+                searchId={search?.id}
+                target={props.target && sameIdentity(props.target, caps) ? props.target : undefined}
+                onOpenInSQL={props.onOpenInSQL}
+              />
+            </div>
+          )}
+          {openedViews.sql && canSQL && (
+            <div key={`sql:${principal}`} className="content flush" hidden={view !== "sql"}>
+              <SqlView
+                workbookRequest={workbook}
+                workspace={ws}
+                visible={visible && view === "sql"}
+                authEpoch={authEpoch}
+                includeVolumes={canVolumes}
+                openRequest={
+                  props.completion?.kind === "sql" && props.completion.profile === profile ? props.completion : null
+                }
+                onSearchAll={
+                  canData
+                    ? (term) => {
+                        setSearch({ id: crypto.randomUUID(), term });
+                        props.onChangeView("data");
+                      }
+                    : undefined
+                }
+                draftQuery={props.sqlDraft?.profile === profile ? props.sqlDraft : null}
+                onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
+                onGraduateFile={props.onGraduateFile}
+              />
+            </div>
+          )}
 
-      {openedViews.notebooks && canNotebooks && (
-        <div key={`nb:${profile}:${authEpoch}`} className="content flush" hidden={view !== "notebooks"}>
-          <NotebookView
-            workspace={ws}
-            visible={visible && view === "notebooks"}
-            authEpoch={authEpoch}
-            includeVolumes={canVolumes}
-            includeSecrets={canSecrets}
-            openRequest={props.completion?.kind === "notebooks" && props.completion.profile === profile ? props.completion : null}
-            onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
-            onGraduateFile={props.onGraduateFile}
-          />
-        </div>
-      )}
+          {openedViews.notebooks && canNotebooks && (
+            <div key={`nb:${principal}`} className="content flush" hidden={view !== "notebooks"}>
+              <NotebookView
+                sourceRequest={source}
+                workspace={ws}
+                visible={visible && view === "notebooks"}
+                authEpoch={authEpoch}
+                includeVolumes={canVolumes}
+                includeSecrets={canSecrets}
+                openRequest={
+                  props.completion?.kind === "notebooks" && props.completion.profile === profile
+                    ? props.completion
+                    : null
+                }
+                onOpenVolume={canVolumes ? props.onOpenVolume : undefined}
+                onGraduateFile={props.onGraduateFile}
+              />
+            </div>
+          )}
 
-      {openedViews.volumes && canVolumes && (
-        <div key={`vol:${profile}:${authEpoch}`} className="content flush" hidden={view !== "volumes"}>
-          <VolumesView
-            workspace={ws}
-            visible={visible && view === "volumes"}
-            authEpoch={authEpoch}
-            openPath={props.volumeTarget?.profile === profile ? props.volumeTarget : null}
-            onOpenInSQL={(sql) => props.onOpenInSQL(sql)}
-          />
-        </div>
-      )}
+          {openedViews.volumes && canVolumes && (
+            <div key={`vol:${principal}`} className="content flush" hidden={view !== "volumes"}>
+              <VolumesView
+                onImport={
+                  canData
+                    ? (path) => {
+                        setUpload({ id: crypto.randomUUID(), path });
+                        props.onChangeView("data");
+                      }
+                    : undefined
+                }
+                workspace={ws}
+                visible={visible && view === "volumes"}
+                authEpoch={authEpoch}
+                openPath={props.volumeTarget?.profile === profile ? props.volumeTarget : null}
+                onOpenInSQL={(sql) => props.onOpenInSQL(sql)}
+              />
+            </div>
+          )}
 
-      {openedViews.secrets && canSecrets && (
-        <div key={`sec:${profile}:${authEpoch}`} className="content flush" hidden={view !== "secrets"}>
-          <SecretsView workspace={ws} visible={visible && view === "secrets"} authEpoch={authEpoch} />
-        </div>
-      )}
+          {openedViews.secrets && canSecrets && (
+            <div key={`sec:${principal}`} className="content flush" hidden={view !== "secrets"}>
+              <SecretsView workspace={ws} visible={visible && view === "secrets"} authEpoch={authEpoch} />
+            </div>
+          )}
 
-      {view === "insights" && canInsights && (
-        <div key={`ins:${profile}:${authEpoch}`} className="content flush">
-          <InsightsView
-            workspace={ws}
-            capabilities={capabilities}
-            visible={visible}
-            onOpenInSQL={(sql) => props.onOpenInSQL(sql)}
-          />
-        </div>
-      )}
+          {view === "insights" && canInsights && (
+            <div key={`ins:${principal}`} className="content flush">
+              <InsightsView
+                workspace={ws}
+                capabilities={capabilities}
+                visible={visible}
+                onOpenInSQL={(sql) => props.onOpenInSQL(sql)}
+              />
+            </div>
+          )}
 
-      <div className="content" hidden={flushActive}>
-        <Overview
-          key={`${profile}:${authEpoch}`}
-          workspace={ws}
-          authEpoch={authEpoch}
-          capabilities={capabilities}
-          onSignIn={props.onSignIn}
-          onConfigure={props.onConfigure}
-        />
-      </div>
+          <div className="content" hidden={flushActive}>
+            <Overview
+              actions={{
+                ...props.actions,
+                workbook: (path) => {
+                  setWorkbook({ id: crypto.randomUUID(), path });
+                  props.onChangeView("sql");
+                },
+              }}
+              visible={visible && view === "overview"}
+              onOpenRun={openRun}
+              key={principal}
+              workspace={ws}
+              authEpoch={authEpoch}
+              capabilities={capabilities}
+              onSignIn={props.onSignIn}
+              onConfigure={props.onConfigure}
+            />
+          </div>
+        </>
+      )}
     </section>
   );
 }

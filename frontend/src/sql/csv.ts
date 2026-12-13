@@ -4,6 +4,7 @@ type Row = (string | null)[] | null;
 
 function field(value: string | null): string {
   if (value === null) return "";
+  if (/^(?:[\t\r\n]|\s*[=+@-])/.test(value)) value = "'" + value;
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 

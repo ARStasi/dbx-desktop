@@ -423,6 +423,36 @@ def setup():
         return ""
 
 
+def inspect_session():
+    # Avoid repr, str, descriptors on user objects and remote Spark actions.
+    # Only read the local schema cache for Spark Connect DataFrames.
+    variables = []
+    for name, value in list(g.items()):
+        if type(name) is not str or name.startswith("_") or name in ("spark", "display", "dbutils"):
+            continue
+        cls = type(value)
+        kind = type.__getattribute__(cls, "__name__") if type(cls) is type else "custom type"
+        schema = []
+        try:
+            pandas = sys.modules.get("pandas")
+            connect = sys.modules.get("pyspark.sql.connect.dataframe")
+            if pandas is not None and cls is vars(pandas).get("DataFrame"):
+                for col, dtype in list(value.dtypes.items())[:100]:
+                    if type(col) is str:
+                        schema.append(_redact(col[:160]) + " · " + type(dtype).__name__)
+            elif connect is not None and cls is vars(connect).get("DataFrame"):
+                cached = vars(value).get("_cached_schema")
+                if cached is not None:
+                    schema = [_redact(f.name[:160]) + " · " + type(f.dataType).__name__
+                              for f in cached.fields[:100] if type(f.name) is str]
+        except Exception:
+            schema = []
+        variables.append({"name": _redact(name[:160]), "type": _redact(kind[:100]), "schema": schema})
+        if len(variables) == 500:
+            break
+    return variables
+
+
 def main():
     # A parent that ignores Ctrl+C passes that on; cancel needs it handled.
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -442,6 +472,12 @@ def main():
             continue  # a cancel that arrived between cells
         if msg is None:
             return
+        if msg.get("op") == "inspect":
+            try:
+                send({"id": msg["id"], "variables": inspect_session()})
+            except BaseException:
+                send({"id": msg["id"], "variables": None})
+            continue
         if msg.get("op") == "run":
             try:
                 run(msg.get("id"), msg.get("code", ""))

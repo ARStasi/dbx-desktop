@@ -1,0 +1,128 @@
+.explore-result {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--surface);
+}
+.explore-bar,
+.explore-scope {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.explore-bar > * {
+  flex: none;
+}
+.explore-bar input,
+.explore-bar select {
+  width: auto;
+  max-width: 150px;
+  font: inherit;
+  padding: 4px 7px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.explore-bar input {
+  width: 122px;
+}
+.explore-bar [aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--navy-600);
+}
+.explore-scope {
+  color: var(--text-2);
+}
+.explore-scope span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.explore-scope button {
+  margin-left: auto;
+  flex: none;
+}
+.explore-result .grid-scroll {
+  min-height: 100px;
+}
+.explore-result .grid-head .grid-cell {
+  position: relative;
+}
+.grid-sort {
+  background: none;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.grid-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+.grid-resize:hover,
+.grid-resize:focus {
+  background: var(--focus);
+}
+.grid-cell[data-selected="true"] {
+  box-shadow:
+    inset 0 0 0 1px var(--focus),
+    inset 0 0 0 100px color-mix(in srgb, var(--focus) 12%, transparent);
+}
+.explore-body {
+  flex: 1;
+  overflow: auto;
+  min-height: 160px;
+  padding: 0 10px 12px;
+}
+.explore-body .explore-bar {
+  flex-wrap: wrap;
+  padding-inline: 0;
+}
+.explore-body canvas {
+  display: block;
+  width: min(100%, 960px);
+  margin: auto;
+}
+.explore-body table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+}
+.explore-body :is(td, th) {
+  text-align: right;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.explore-body :is(td, th):first-child {
+  text-align: left;
+}
+.explore-result dialog {
+  background: var(--surface);
+  color: var(--text);
+  max-width: 80vw;
+  max-height: 80vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.explore-result dialog::backdrop {
+  background: #0005;
+}
+.explore-result pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

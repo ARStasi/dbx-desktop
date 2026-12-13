@@ -13,7 +13,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as discovery$0 from "./internal/discovery/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as queries$0 from "./internal/queries/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as resultfile$0 from "./internal/resultfile/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as settings$0 from "./internal/settings/models.js";
@@ -161,6 +167,10 @@ export function OpenQueryFileWithMeta(profile: string, path: string): $Cancellab
     return $Call.ByID(1359261156, profile, path);
 }
 
+export function OpenWorkbook(id: discovery$0.Identity, recent: string): $CancellablePromise<$models.WorkbookFile> {
+    return $Call.ByID(1488920637, id, recent);
+}
+
 /**
  * PickQueryFile shows the native open dialog for a .sql file. It returns an
  * empty path when the user cancels.
@@ -184,6 +194,10 @@ export function PruneEmptyUntitled(profile: string, path: string): $CancellableP
  */
 export function PushToWorkspace(profile: string, localPath: string, force: boolean): $CancellablePromise<$models.PushResult> {
     return $Call.ByID(2147191341, profile, localPath, force);
+}
+
+export function RecentWorkbooks(id: discovery$0.Identity): $CancellablePromise<string[] | null> {
+    return $Call.ByID(2071495787, id);
 }
 
 /**
@@ -225,6 +239,14 @@ export function SaveCatalogPrefs(profile: string, p: settings$0.CatalogPrefs): $
 }
 
 /**
+ * SaveResult exports only the supplied projection. A pre-existing sidecar
+ * must never be overwritten as a side effect of a CSV file dialog.
+ */
+export function SaveResult(name: string, format: string, table: resultfile$0.Table, png: string): $CancellablePromise<string> {
+    return $Call.ByID(1940398253, name, format, table, png);
+}
+
+/**
  * SaveState remembers the chosen warehouse and which tabs are open.
  */
 export function SaveState(profile: string, warehouseID: string, tabs: string[] | null, activeTab: string): $CancellablePromise<void> {
@@ -254,6 +276,10 @@ export function SaveToLocalPath(profile: string, localPath: string, destPath: st
  */
 export function SaveToWorkspace(profile: string, localPath: string, folder: string, name: string, keepLocal: boolean): $CancellablePromise<$models.QueryTab> {
     return $Call.ByID(4201799614, profile, localPath, folder, name, keepLocal);
+}
+
+export function SaveWorkbook(id: discovery$0.Identity, file: $models.WorkbookFile): $CancellablePromise<$models.WorkbookFile> {
+    return $Call.ByID(1836368820, id, file);
 }
 
 /**

@@ -588,3 +588,16 @@
   margin-top: 8px;
   text-align: left;
 }
+
+dialog:has(.project-tools) { width:min(780px, calc(100vw - 48px)); }
+.project-tools { max-height:65vh; overflow:auto; overflow-wrap:anywhere; }
+.project-tools .proj-task-row { flex-shrink:0; }
+.project-tools pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.project-tools .compare-pair { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
+.project-tools .compare-pair .proj-field {display:flex;flex-direction:column;margin:6px 0;}
+.project-tools :is(select,input:not([type=checkbox])) {padding:5px 8px;border:1px solid var(--border);border-radius:5px;background:var(--surface);color:var(--text);max-width:100%;}
+.project-tools fieldset {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;}
+.project-tools fieldset .proj-field {display:flex; flex-direction:column; }
+.project-tools > * {flex-shrink:0;}
+.project-tools summary {cursor:pointer;}
+.proj-git-section details pre {overflow-wrap:anywhere;white-space:pre-wrap;}

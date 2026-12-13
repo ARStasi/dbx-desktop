@@ -13,7 +13,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as discovery$0 from "./internal/discovery/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as settings$0 from "./internal/settings/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as sqlexec$0 from "./internal/sqlexec/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -81,11 +87,48 @@ export function Disconnect(profile: string): $CancellablePromise<void> {
 }
 
 /**
+ * DiscoveryPage loads one scope at a time, from catalogs through schemas to
+ * tables. Table-level scope requests tags separately, so lack of tag access
+ * never prevents opening a dataset.
+ */
+export function DiscoveryPage(id: discovery$0.Identity, scope: discovery$0.Location, token: string): $CancellablePromise<discovery$0.Page> {
+    return $Call.ByID(3173391441, id, scope, token);
+}
+
+/**
+ * DiscoveryPlan only returns text. Execution always regenerates the statement
+ * from authoritative metadata, never running arbitrary caller-supplied SQL.
+ */
+export function DiscoveryPlan(id: discovery$0.Identity, a: discovery$0.Analysis): $CancellablePromise<string> {
+    return $Call.ByID(777359761, id, a);
+}
+
+export function DiscoveryTable(id: discovery$0.Identity, l: discovery$0.Location): $CancellablePromise<discovery$0.Table> {
+    return $Call.ByID(664040926, id, l);
+}
+
+export function EvidencePlan(q: discovery$0.EvidenceRequest): $CancellablePromise<string> {
+    return $Call.ByID(4123983290, q);
+}
+
+/**
  * ExplorerPrefs returns the saved multi-workspace explorer grouping, sorting,
  * display, and layout preferences.
  */
 export function ExplorerPrefs(): $CancellablePromise<settings$0.ExplorerPrefs> {
     return $Call.ByID(1212627419);
+}
+
+export function InspectJob(scope: $models.JobScope, id: string, pipeline: boolean): $CancellablePromise<$models.JobDetail> {
+    return $Call.ByID(4122210783, scope, id, pipeline);
+}
+
+export function InspectJobTask(scope: $models.JobScope, id: string, taskID: string): $CancellablePromise<$models.TaskEvidence> {
+    return $Call.ByID(2639828278, scope, id, taskID);
+}
+
+export function JobActivity(scope: $models.JobScope, q: $models.JobQuery): $CancellablePromise<$models.JobPage> {
+    return $Call.ByID(62482738, scope, q);
 }
 
 /**
@@ -110,6 +153,26 @@ export function Overview(profile: string): $CancellablePromise<$models.Overview>
  */
 export function PatchNavigation(profile: string, nav: settings$0.NavigationState): $CancellablePromise<void> {
     return $Call.ByID(1156886668, profile, nav);
+}
+
+export function PipelineEvents(scope: $models.JobScope, id: string, update: string): $CancellablePromise<$models.UpdateEvidence> {
+    return $Call.ByID(2250288339, scope, id, update);
+}
+
+export function PreviewRecovery(req: $models.RecoveryRequest): $CancellablePromise<$models.RecoveryPreview> {
+    return $Call.ByID(1892834723, req);
+}
+
+/**
+ * Membership is evidence returned by the investigator's own SCIM session.
+ * Missing or omitted groups are unknown. They do not prove non-membership.
+ */
+export function PrincipalGroups(id: discovery$0.Identity, kind: string, name: string): $CancellablePromise<discovery$0.Membership> {
+    return $Call.ByID(3237509498, id, kind, name);
+}
+
+export function ReadEvidence(q: discovery$0.EvidenceRequest, approval: $models.DataApproval): $CancellablePromise<discovery$0.EvidencePage> {
+    return $Call.ByID(673669905, q, approval);
 }
 
 /**
@@ -149,6 +212,21 @@ export function ReorderWorkspaces(order: string[] | null): $CancellablePromise<v
     return $Call.ByID(1524164129, order);
 }
 
+export function ReviewImport(id: discovery$0.Identity, $in: discovery$0.Import): $CancellablePromise<$models.ImportReview> {
+    return $Call.ByID(479525121, id, $in);
+}
+
+export function RunDiscovery(id: discovery$0.Identity, a: discovery$0.Analysis, approval: $models.DataApproval): $CancellablePromise<sqlexec$0.Result> {
+    return $Call.ByID(573538445, id, a, approval);
+}
+
+/**
+ * RunWorkbook never writes history containing parameter values or raw errors.
+ */
+export function RunWorkbook(q: $models.WorkbookQuery): $CancellablePromise<sqlexec$0.Result> {
+    return $Call.ByID(647667533, q);
+}
+
 /**
  * SaveExplorerPrefs persists multi-workspace explorer grouping, sorting,
  * display, and layout preferences.
@@ -186,6 +264,14 @@ export function Status(refresh: boolean): $CancellablePromise<$models.AppStatus>
     return $Call.ByID(1074293194, refresh);
 }
 
+export function SubmitImport(id: discovery$0.Identity, review: $models.ImportReview, approval: $models.ImportApproval): $CancellablePromise<sqlexec$0.Result> {
+    return $Call.ByID(3210796605, id, review, approval);
+}
+
+export function SubmitRecovery(ticket: string, confirmed: boolean, typedProfile: string): $CancellablePromise<$models.RecoveryOutcome> {
+    return $Call.ByID(3178971911, ticket, confirmed, typedProfile);
+}
+
 /**
  * SuggestProfileName normalizes a pasted workspace URL and proposes a profile
  * name for it that is not already taken.
@@ -215,4 +301,23 @@ export function UpdateMeta(profile: string, meta: settings$0.WorkspaceMeta): $Ca
  */
 export function UpdateWorkspaceToken(profile: string, token: string): $CancellablePromise<void> {
     return $Call.ByID(1228654927, profile, token);
+}
+
+export function UploadImport(id: discovery$0.Identity, local: string, remote: string, approval: $models.ImportApproval): $CancellablePromise<void> {
+    return $Call.ByID(3628302432, id, local, remote, approval);
+}
+
+export function VerifyImport(id: discovery$0.Identity, l: discovery$0.Location, ticket: string): $CancellablePromise<string> {
+    return $Call.ByID(3434248724, id, l, ticket);
+}
+
+/**
+ * VerifyResource prevents a deep link from following a reused profile name.
+ */
+export function VerifyResource(profile: string, user: string, workspaceID: string, view: string): $CancellablePromise<void> {
+    return $Call.ByID(2879630133, profile, user, workspaceID, view);
+}
+
+export function VisibleGrants(id: discovery$0.Identity, l: discovery$0.Location): $CancellablePromise<discovery$0.GrantReport> {
+    return $Call.ByID(1785243665, id, l);
 }

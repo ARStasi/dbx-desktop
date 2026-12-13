@@ -31,6 +31,7 @@ type InsightResult struct {
 
 // InsightsService runs the Insights reports over system tables.
 type InsightsService struct {
+	ws     *WorkspaceService
 	pool   *clientPool
 	access *AccessService
 
@@ -40,7 +41,7 @@ type InsightsService struct {
 
 // NewInsightsService shares the workspace clients and access checks.
 func NewInsightsService(ws *WorkspaceService, acc *AccessService) *InsightsService {
-	return &InsightsService{pool: ws.pool, access: acc, running: map[string]context.CancelFunc{}}
+	return &InsightsService{ws: ws, pool: ws.pool, access: acc, running: map[string]context.CancelFunc{}}
 }
 
 // insightFeature maps a report to the feature that gates it.
@@ -72,6 +73,9 @@ func (s *InsightsService) params(profile string, p InsightParams) (insights.Para
 		JobNames: caps.table(access.Jobs) != access.No,
 	}
 	if !p.AllWorkspaces {
+		if caps.WorkspaceID == "" || caps.AuthError != "" {
+			return insights.Params{}, caps, errors.New("Cannot verify this workspace. Check access or explicitly choose All workspaces.")
+		}
 		out.WorkspaceID = caps.WorkspaceID
 	}
 	return out, caps, nil

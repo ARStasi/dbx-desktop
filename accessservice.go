@@ -72,8 +72,9 @@ func (c Capabilities) table(name string) access.Level {
 type AccessService struct {
 	pool *clientPool
 
-	mu    sync.Mutex
-	cache map[string]Capabilities
+	mu          sync.Mutex
+	cache       map[string]Capabilities
+	generations map[string]uint64
 	// denied holds system tables a query proved unreadable, per profile.
 	// They override a metadata check that said the table was readable.
 	denied map[string]map[string]string
@@ -88,11 +89,17 @@ func NewAccessService(ws *WorkspaceService) *AccessService {
 // is reused unless refresh is set.
 func (s *AccessService) Capabilities(profile string, refresh bool) (Capabilities, error) {
 	s.mu.Lock()
-	if c, ok := s.cache[profile]; ok && !refresh && time.Since(time.UnixMilli(c.CheckedAt)) < accessTTL {
+	if s.generations == nil {
+		s.generations = map[string]uint64{}
+	}
+	if c, ok := s.cache[profile]; ok && !refresh && time.Since(time.UnixMilli(c.CheckedAt)) < accessTTL && (s.pool == nil || s.pool.connected(profile, c.User) != nil) {
 		s.mu.Unlock()
 		return c, nil
 	}
+	s.generations[profile]++
+	gen := s.generations[profile]
 	if refresh {
+		delete(s.cache, profile)
 		delete(s.denied, profile)
 	}
 	s.mu.Unlock()
@@ -100,7 +107,9 @@ func (s *AccessService) Capabilities(profile string, refresh bool) (Capabilities
 	c := s.check(profile)
 	if c.AuthError == "" {
 		s.mu.Lock()
-		s.cache[profile] = c
+		if s.generations[profile] == gen && (s.pool == nil || s.pool.connected(profile, c.User) != nil) {
+			s.cache[profile] = c
+		}
 		s.mu.Unlock()
 	}
 	return c, nil

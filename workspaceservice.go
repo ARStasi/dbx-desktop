@@ -63,7 +63,8 @@ type AppStatus struct {
 
 // FailedRun is a job run that ended badly.
 type FailedRun struct {
-	RunID   int64  `json:"runId"`
+	JobID   string `json:"jobId"`
+	RunID   string `json:"runId"`
 	Name    string `json:"name"`
 	State   string `json:"state"`
 	Message string `json:"message"`
@@ -111,6 +112,8 @@ type WorkspaceService struct {
 	mu          sync.Mutex
 	cli         *dbcli.Info
 	cancelLogin context.CancelFunc
+	recoveries  map[string]pendingRecovery
+	imports     map[string]pendingImport
 }
 
 // NewWorkspaceService resolves the config and settings locations.
@@ -571,6 +574,13 @@ func (s *WorkspaceService) Connect(profile string) (ConnectionInfo, error) {
 		info.Error = cleanErr(err)
 		return info, nil
 	}
+	s.pool.mu.Lock()
+	if s.pool.clients[profile] != w {
+		s.pool.mu.Unlock()
+		return info, fmt.Errorf("workspace connection changed")
+	}
+	w.connectedUser = me.UserName
+	s.pool.mu.Unlock()
 	info.Status = "connected"
 	info.User = me.UserName
 	return info, nil
@@ -708,10 +718,11 @@ func failedRuns(ctx context.Context, w *apiClients) ([]FailedRun, int, bool, err
 			name = fmt.Sprintf("Run %d", r.RunId)
 		}
 		failed = append(failed, FailedRun{
-			RunID:   r.RunId,
+			RunID:   fmt.Sprint(r.RunId),
+			JobID:   fmt.Sprint(r.JobId),
 			Name:    name,
 			State:   state,
-			Message: r.State.StateMessage,
+			Message: jobExcerpt(r.State.StateMessage, 300),
 			EndTime: r.EndTime,
 			URL:     r.RunPageUrl,
 		})

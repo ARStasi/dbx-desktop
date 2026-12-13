@@ -1,0 +1,64 @@
+.sql {
+  position: relative;
+}
+.book {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  overflow: auto;
+  padding: 0 16px 24px;
+  background: var(--bg);
+}
+.book-tools {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+.book > .book-tools {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px;
+  margin: 0 -16px 15px;
+}
+.book .book-tools .input,
+.book details .input {
+  width: auto;
+  max-width: 220px;
+}
+.book fieldset {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.book textarea {
+  resize: vertical;
+  width: 100%;
+}
+.book article {
+  margin: 14px 0;
+}
+.book-result {
+  display: flex;
+  height: 380px;
+  resize: vertical;
+  overflow: auto;
+  min-height: 220px;
+  border: 1px solid var(--border);
+}
+.book pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.book article .explore-body {
+  min-width: 0;
+}
+.workbook-host {
+  position: absolute;
+  inset: 0;
+}

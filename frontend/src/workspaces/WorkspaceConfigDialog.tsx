@@ -40,6 +40,8 @@ const ALL_CONFIGURABLE_VIEWS: { id: Exclude<WorkspaceView, "overview">; label: s
   { id: "notebooks", label: "Notebooks", desc: "Python & SQL notebooks on clusters or serverless" },
   { id: "volumes", label: "Volumes", desc: "Unity Catalog volumes file manager" },
   { id: "secrets", label: "Secrets", desc: "Unity Catalog secrets, team sharing, and notebook/local snippets" },
+  { id: "jobs", label: "Jobs & Pipelines", desc: "Inspect job runs and pipeline updates" },
+  { id: "data", label: "Data Explorer", desc: "Search and inspect visible metadata" },
   { id: "insights", label: "Insights", desc: "Cost, query performance, job reliability, and audit reports" },
 ];
 

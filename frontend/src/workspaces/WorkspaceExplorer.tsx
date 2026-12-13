@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { WorkspaceService, type AppStatus, type Workspace } from "../../bindings/dbx-desktop";
 import type { ExplorerPrefs } from "../../bindings/dbx-desktop/internal/settings/models";
+import { enabled } from "../shared/features";
 import { capabilityHas, useAllCapabilities } from "../access/useCapabilities";
 import { displayName, shortHost } from "../lib";
 import {
@@ -62,7 +63,7 @@ export interface WorkspaceExplorerProps {
   onConfigure: (ws: Workspace) => void;
   onSignIn: (ws: Workspace) => void;
   onAddWorkspace: (initialGroup?: string) => void;
-  onOpenAppView: (view: "projects" | "profiles" | "status" | "settings") => void;
+  onOpenAppView: (view: "operations" | "projects" | "profiles" | "status" | "settings") => void;
   onWorkspaceMutated: () => void;
 }
 
@@ -605,8 +606,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
       .map((w) => w.profile.name);
     if (targets.length > 0) {
       connectMany(targets, true).catch(() => {});
-    } else if (members.length > 0) {
-      connectMany(members.map((w) => w.profile.name), true).catch(() => {});
+
     }
   };
 
@@ -872,6 +872,8 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
               {(
                 [
                   ["overview", "Overview", true],
+                  ["jobs", "Jobs & Pipelines", isViewVisible(ws, "jobs", hasCap)],
+                  ["data", "Data Explorer", isViewVisible(ws, "data", hasCap)],
                   ["sql", "SQL", canSQL],
                   ["notebooks", "Notebooks", canNotebooks],
                   ["volumes", "Volumes", canVolumes],
@@ -901,7 +903,7 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                     onClick={() => {
                       const next = !catsOpen;
                       setCatalogOpenByWs((m) => ({ ...m, [profile]: next }));
-                      if (next && status !== "connected") {
+                      if (next && status !== "connected" && !ws.meta.manualConnect) {
                         connectWorkspace(profile).catch(() => {});
                       }
                     }}
@@ -909,7 +911,10 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
                     <span className="exp-chev" aria-hidden="true">{catsOpen ? "▾" : "▸"}</span>
                     <span className="exp-sub-label">Catalogs</span>
                   </button>
-                  {catsOpen && (
+                  {catsOpen && status !== "connected" && <button className="btn small" disabled={status === "connecting"} onClick={() => connectWorkspace(profile)}>Connect to browse</button>}
+                  {catsOpen && status === "connected" && isViewVisible(ws, "data", hasCap) &&
+                    <button className="exp-sub-btn" onClick={() => props.onOpenWorkspace(ws, "data")}>Search all visible metadata</button>}
+                  {catsOpen && status === "connected" && (
                     <ExplorerCatalogTree
                       workspace={ws}
                       authEpoch={props.authEpoch[profile] ?? 0}
@@ -1593,6 +1598,10 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
 
       <div className="rail-spacer" />
       <div className="exp-app-nav">
+        {enabled("O1") && <button className="rail-item" aria-current={props.activeAppView === "operations" ? "true" : undefined}
+          onClick={() => props.onOpenAppView("operations")}>
+          <span aria-hidden="true">▥</span><span className="name">Operations</span>
+        </button>}
         <button
           type="button"
           className="rail-item"

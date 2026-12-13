@@ -12,6 +12,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as insights$0 from "./internal/insights/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 /**
@@ -30,8 +34,23 @@ export function InsightSQL(profile: string, id: string, p: $models.InsightParams
 }
 
 /**
+ * OperationsWarehouses observes state without starting compute.
+ */
+export function OperationsWarehouses(who: $models.OperationsIdentity): $CancellablePromise<$models.Warehouse[] | null> {
+    return $Call.ByID(2719645118, who);
+}
+
+/**
  * RunInsight runs one report on a warehouse. runID lets CancelInsight stop it.
  */
 export function RunInsight(profile: string, id: string, warehouseID: string, p: $models.InsightParams, runID: string): $CancellablePromise<$models.InsightResult> {
     return $Call.ByID(718601463, profile, id, warehouseID, p, runID);
+}
+
+/**
+ * RunOperations runs exactly one predefined aggregate on the selected warehouse.
+ * Each source can finish, fail, or be cancelled independently via Wails context.
+ */
+export function RunOperations(who: $models.OperationsIdentity, warehouseID: string, metric: string, scope: insights$0.OperationsScope, approved: boolean): $CancellablePromise<$models.InsightResult> {
+    return $Call.ByID(2279414451, who, warehouseID, metric, scope, approved);
 }

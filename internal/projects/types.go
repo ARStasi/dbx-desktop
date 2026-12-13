@@ -27,6 +27,7 @@ type StageConfig struct {
 	WarehouseID       string            `json:"warehouseId,omitempty"`
 	Variables         map[string]string `json:"variables,omitempty"`
 	RequirePlan       bool              `json:"requirePlan,omitempty"`
+	RequiredChecks    []string          `json:"requiredChecks,omitempty"`
 	RequireTests      bool              `json:"requireTests,omitempty"`
 }
 
@@ -34,11 +35,11 @@ type StageConfig struct {
 // so teams share the same environment topology and stage-gate rules.
 type PipelineConfig struct {
 	Version       int           `json:"version"`
-	CIProvider    string        `json:"ciProvider"`              // "github-actions" | "none"
-	DefaultBranch string        `json:"defaultBranch"`           // e.g. "main"
-	RunnerLabel   string        `json:"runnerLabel,omitempty"`   // e.g. "ubuntu-latest" or self-hosted
-	AuthMethod    string        `json:"authMethod,omitempty"`    // "oidc" | "sp-secret"
-	GitHubHost    string        `json:"githubHost,omitempty"`    // Optional GHE hostname override
+	CIProvider    string        `json:"ciProvider"`            // "github-actions" | "none"
+	DefaultBranch string        `json:"defaultBranch"`         // e.g. "main"
+	RunnerLabel   string        `json:"runnerLabel,omitempty"` // e.g. "ubuntu-latest" or self-hosted
+	AuthMethod    string        `json:"authMethod,omitempty"`  // "oidc" | "sp-secret"
+	GitHubHost    string        `json:"githubHost,omitempty"`  // Optional GHE hostname override
 	Stages        []StageConfig `json:"stages"`
 }
 

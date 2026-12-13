@@ -1,0 +1,83 @@
+.ops {
+  font-size: 13px;
+}
+.ops .row,
+.ops .card-head {
+  flex-wrap: wrap;
+}
+.ops .input {
+  width: auto;
+  max-width: 100%;
+  padding: 5px 8px;
+}
+.ops summary {
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ops summary + div {
+  margin-top: 8px;
+}
+.ops small {
+  display: block;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.ops .data-table td {
+  max-width: none;
+}
+.ops .data-table .row {
+  flex-wrap: nowrap;
+}
+.ops .data-table .row select {
+  max-width: 170px;
+}
+.ops-stack {
+  display: grid;
+  gap: 12px;
+}
+.ops-live {
+  display: grid;
+  gap: 6px;
+}
+.ops-live + .ops-live {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.ops-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 8px;
+  max-height: 172px;
+  overflow-y: auto;
+}
+.ops-targets label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ops-targets label:has(input:checked) {
+  border-color: var(--focus);
+  background: color-mix(in srgb, var(--focus) 7%, transparent);
+}
+.ops-targets input {
+  flex-shrink: 0;
+}
+.ops input[type="number"] {
+  width: 100px;
+}
+.ops details > summary {
+  padding: 3px 0;
+}
+.ops details[open] > summary {
+  color: var(--text);
+  font-weight: 600;
+}
+.ops .btn[aria-pressed="true"] {
+  border-color: var(--focus);
+  background: var(--surface-2);
+}

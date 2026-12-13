@@ -15,6 +15,9 @@ import * as dbcfg$0 from "./internal/dbcfg/models.js";
 import * as dbcli$0 from "./internal/dbcli/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as discovery$0 from "./internal/discovery/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as geniecli$0 from "./internal/geniecli/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -37,6 +40,9 @@ import * as settings$0 from "./internal/settings/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as sqlexec$0 from "./internal/sqlexec/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as workbook$0 from "./internal/workbook/models.js";
 
 /**
  * AppStatus is what the UI needs before it can do anything else.
@@ -105,6 +111,49 @@ export interface CellRun {
     "lost": boolean;
 }
 
+export interface CheckEvent {
+    "at": number;
+    "name": string;
+    "status": string;
+    "digest": string;
+    "profile": string;
+    "host": string;
+    "actor": string;
+    "workspaceId": string;
+    "stage": string;
+    "target": string;
+    "delivery": string;
+    "runId": string;
+    "required": string[] | null;
+    "link": string;
+    "cleanup": string;
+}
+
+export interface CheckPlan {
+    "target": CheckEvent;
+    "checks": projects$0.Check[] | null;
+    "python": string;
+    "warehouse": string;
+    "cluster": string;
+    "catalog": string;
+    "schema": string;
+    "history": CheckEvent[] | null;
+    "missing": string[] | null;
+    "strict": boolean;
+}
+
+export interface CheckRequest {
+    "projectId": string;
+    "stage": string;
+    "scope": JobScope;
+    "names": string[] | null;
+    "digest": string;
+    "runId": string;
+    "confirmed": boolean;
+    "typedProfile": string;
+    "createSchema": boolean;
+}
+
 /**
  * Cluster is an all-purpose cluster notebooks can run on.
  */
@@ -139,6 +188,24 @@ export interface Cluster {
      * AutoStopMinutes is the inactivity timeout, 0 when it never stops.
      */
     "autoStopMinutes": number;
+}
+
+export interface CompareRequest {
+    "projectId": string;
+    "stage": string;
+    "identity": discovery$0.Identity;
+    "kind": string;
+    "resource": string;
+    "root": string;
+}
+
+export interface CompareSnapshot {
+    "fields": { [_ in string]?: string } | null;
+    "unknown": string[] | null;
+    "source": string;
+    "fetchedAt": number;
+    "deployedAt": number;
+    "revision": string;
 }
 
 /**
@@ -201,6 +268,12 @@ export interface CreateSecretResult {
     "grantSql": string;
 }
 
+export interface DataApproval {
+    "warehouseId": string;
+    "reviewedSql": string;
+    "allowStart": boolean;
+}
+
 /**
  * DeleteResult reports which query files were deleted and why others were not.
  */
@@ -211,6 +284,16 @@ export interface DeleteResult {
      * Errors holds one message per file that could not be deleted.
      */
     "errors": string[] | null;
+}
+
+/**
+ * DeploymentContext contains only local events with an exact, active
+ * profile, workspace and principal match. It does not infer job ownership.
+ */
+export interface DeploymentContext {
+    "project": string;
+    "stage": string;
+    "at": number;
 }
 
 export interface DesktopState {
@@ -226,7 +309,8 @@ export interface DesktopState {
  * FailedRun is a job run that ended badly.
  */
 export interface FailedRun {
-    "runId": number;
+    "jobId": string;
+    "runId": string;
     "name": string;
     "state": string;
     "message": string;
@@ -316,6 +400,18 @@ export interface GraduateResult {
     "fileRelPath": string;
 }
 
+export interface ImportApproval {
+    "confirmed": boolean;
+    "typedProfile": string;
+    "allowStart": boolean;
+}
+
+export interface ImportReview {
+    "sql": string;
+    "ticket": string;
+    "sourceVersion": string;
+}
+
 /**
  * InsightParams is what the user chooses in the Insights view.
  */
@@ -343,6 +439,81 @@ export interface InsightResult {
      * the app now hides what depends on it. The UI reloads capabilities.
      */
     "accessChanged": boolean;
+}
+
+export interface JobAttempt {
+    "id": string;
+    "kind": string;
+    "state": string;
+    "start": number;
+    "end": number;
+}
+
+export interface JobDetail {
+    "row": JobRow;
+    "tasks": JobTask[] | null;
+    "attempts": JobAttempt[] | null;
+    "parameters": JobParameterView[] | null;
+    "original": string;
+    "message": string;
+    "partial": boolean;
+    "canRerun": boolean;
+    "fetchedAt": number;
+}
+
+export interface JobPage {
+    "rows": JobRow[] | null;
+    "next": string;
+    "fetchedAt": number;
+    "note": string;
+}
+
+export interface JobParameterView {
+    "name": string;
+    "value": string;
+}
+
+export interface JobQuery {
+    "kind": string;
+    "jobId": string;
+    "from": number;
+    "to": number;
+    "token": string;
+}
+
+export interface JobRow {
+    "id": string;
+    "jobId": string;
+    "name": string;
+    "owner": string;
+    "state": string;
+    "active": boolean;
+    "schedule": string;
+    "start": number;
+    "end": number;
+    "attempt": number;
+}
+
+export interface JobScope {
+    "profile": string;
+    "user": string;
+    "workspaceId": string;
+}
+
+/**
+ * Returning a typed projection prevents raw SDK configuration (including
+ * environment variables, task parameters and output data) reaching the webview.
+ */
+export interface JobTask {
+    "key": string;
+    "id": string;
+    "state": string;
+    "error": string;
+    "dependsOn": string[] | null;
+    "compute": string;
+    "duration": number;
+    "attempt": number;
+    "repairable": boolean;
 }
 
 /**
@@ -384,6 +555,11 @@ export interface NotebookTab {
     "remote"?: RemoteFile | null;
 }
 
+export interface NotebookVersions {
+    "before": string;
+    "after": string;
+}
+
 /**
  * NotebookViewState is what the notebook view restores when it opens.
  */
@@ -411,6 +587,15 @@ export interface NotebookViewState {
      * switching views or workspaces until the app quits.
      */
     "sessions": { [_ in string]?: string } | null;
+}
+
+/**
+ * The reporting principal is distinct from the workspaces covered by a report.
+ */
+export interface OperationsIdentity {
+    "profile": string;
+    "user": string;
+    "workspaceId": string;
 }
 
 /**
@@ -476,6 +661,12 @@ export interface ProjectDetail {
     "resources": projects$0.ResourceInventory;
     "hasWorkflow": boolean;
     "stageProfiles": { [_ in string]?: string } | null;
+}
+
+export interface ProjectEdits {
+    "changed": string[] | null;
+    "conflicts": string[] | null;
+    "undo": string;
 }
 
 /**
@@ -554,6 +745,21 @@ export interface PushResult {
     "remoteModifiedAt": number;
 }
 
+export interface PythonReport {
+    "interpreter": string;
+    "version": string;
+    "engine": string;
+    "diagnostic": string;
+    "line": number;
+    "symbols": PythonSymbol[] | null;
+    "completions": string[] | null;
+}
+
+export interface PythonSymbol {
+    "name": string;
+    "line": number;
+}
+
 /**
  * QueryTab is an open query file with its content.
  */
@@ -577,6 +783,30 @@ export interface RecentWorkspaceFile {
     "name": string;
     "opened": number;
     "unsaved": boolean;
+}
+
+export interface RecoveryOutcome {
+    "runId": string;
+    "updateId": string;
+    "repairId": string;
+    "unknown": boolean;
+}
+
+export interface RecoveryPreview {
+    "ticket": string;
+    "name": string;
+    "target": string;
+    "compute": string[] | null;
+    "tasks": string[] | null;
+    "parameters": JobParameterView[] | null;
+    "strict": boolean;
+}
+
+export interface RecoveryRequest {
+    "scope": JobScope;
+    "action": string;
+    "id": string;
+    "task": string;
 }
 
 /**
@@ -619,6 +849,11 @@ export interface SQLWorkspaceState {
      * Trash is true when deleted query files go to the system trash.
      */
     "trash": boolean;
+}
+
+export interface SearchReview {
+    "result": projects$0.SearchResult;
+    "ticket": string;
 }
 
 /**
@@ -709,6 +944,18 @@ export interface TableRef {
     "type": string;
 }
 
+export interface TaskEvidence {
+    "error": string;
+    "logs": string;
+    "truncated": boolean;
+    "outputError": string;
+    "lastSuccess": number;
+    "historyNote": string;
+    "source": string;
+    "sourceNote": string;
+    "fetchedAt": number;
+}
+
 /**
  * TransferProgress is emitted on the "volume-transfer" event while uploads,
  * downloads, moves, copies, or recursive deletes run.
@@ -745,6 +992,19 @@ export interface TransferSummary {
     "localPath"?: string;
     "errors": string[] | null;
     "cancelled": boolean;
+}
+
+export interface UpdateEvent {
+    "level": string;
+    "time": string;
+    "step": string;
+    "message": string;
+}
+
+export interface UpdateEvidence {
+    "events": UpdateEvent[] | null;
+    "more": boolean;
+    "fetchedAt": number;
 }
 
 /**
@@ -821,6 +1081,20 @@ export interface Warehouse {
     "state": string;
     "size": string;
     "serverless": boolean;
+}
+
+export interface WorkbookFile {
+    "path": string;
+    "digest": string;
+    "content": string;
+}
+
+export interface WorkbookQuery {
+    "identity": discovery$0.Identity;
+    "warehouse": string;
+    "statement": string;
+    "inputs": workbook$0.Input[] | null;
+    "approved": boolean;
 }
 
 /**

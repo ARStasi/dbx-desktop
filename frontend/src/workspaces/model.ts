@@ -5,9 +5,10 @@ import type {
   VisibilityPrefs,
   WorkspaceMeta,
 } from "../../bindings/dbx-desktop/internal/settings/models";
+import { enabled } from "../shared/features.ts";
 import type { Risk } from "../sqlsplit";
 
-export type WorkspaceView = "overview" | "sql" | "notebooks" | "volumes" | "secrets" | "insights";
+export type WorkspaceView = "jobs" | "data" | "overview" | "sql" | "notebooks" | "volumes" | "secrets" | "insights";
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "expired" | "error";
 
@@ -281,6 +282,8 @@ export function isViewVisible(
   if (view === "overview") return true;
   const hidden = ws.meta.visibility?.hiddenViews ?? [];
   if (hidden.includes(view)) return false;
+  if (view === "jobs") return enabled("D1") && hasCapability("jobs");
+  if (view === "data") return enabled("A1") && hasCapability("data");
   if (view === "sql") return hasCapability("sql");
   if (view === "volumes") return hasCapability("volumes");
   if (view === "secrets") return hasCapability("secrets");

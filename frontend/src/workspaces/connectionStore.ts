@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { WorkspaceService } from "../../bindings/dbx-desktop";
+import { purgeCapabilities } from "../access/useCapabilities";
+import { forgetRecent } from "../shared/recent";
+import { purgeCatalogs } from "../sql/catalogStore";
 import { errorText } from "../lib";
 import type { WorkspaceConnection } from "./model";
 
@@ -19,6 +22,12 @@ function emit() {
 }
 
 function setConn(profile: string, next: WorkspaceConnection) {
+  const old = snapshot[profile];
+  if (old?.user && next.user !== old.user) {
+    purgeCapabilities(profile);
+    purgeCatalogs(profile);
+    forgetRecent(profile);
+  }
   snapshot = { ...snapshot, [profile]: next };
   emit();
 }
@@ -47,16 +56,17 @@ export function useWorkspaceConnection(profile: string | undefined): WorkspaceCo
 
 /** Independently establishes or refreshes a connection for one workspace. */
 export async function connectWorkspace(profile: string, force = false): Promise<WorkspaceConnection> {
+  const existing = inFlight.get(profile);
+  if (existing) return existing;
   if (!force) {
-    const existing = inFlight.get(profile);
-    if (existing) return existing;
     if (snapshot[profile]?.status === "connected") return snapshot[profile];
   }
 
   const prev = snapshot[profile] ?? EMPTY_CONN;
-  setConn(profile, { ...prev, status: "connecting", error: "" });
+  if (prev.status !== "connected") setConn(profile, { ...prev, status: "connecting", error: "" });
 
-  const p = (async () => {
+  let p!: Promise<WorkspaceConnection>;
+  p = (async () => {
     try {
       const info = await WorkspaceService.Connect(profile);
       const next: WorkspaceConnection = {
@@ -65,6 +75,7 @@ export async function connectWorkspace(profile: string, force = false): Promise<
         error: info.error ?? "",
         checkedAt: info.checkedAt || Date.now(),
       };
+      if (inFlight.get(profile) !== p) return getConnection(profile);
       setConn(profile, next);
       return next;
     } catch (e) {
@@ -74,10 +85,11 @@ export async function connectWorkspace(profile: string, force = false): Promise<
         error: errorText(e),
         checkedAt: Date.now(),
       };
+      if (inFlight.get(profile) !== p) return getConnection(profile);
       setConn(profile, next);
       return next;
     } finally {
-      inFlight.delete(profile);
+      if (inFlight.get(profile) === p) inFlight.delete(profile);
     }
   })();
 
@@ -88,19 +100,21 @@ export async function connectWorkspace(profile: string, force = false): Promise<
 /** Disconnects one workspace cleanly without disturbing other workspaces. */
 export async function disconnectWorkspace(profile: string): Promise<void> {
   inFlight.delete(profile);
+  setConn(profile, { ...EMPTY_CONN, checkedAt: Date.now() });
   try {
     await WorkspaceService.Disconnect(profile);
   } catch {
     // Ignore errors when disconnecting locally.
   }
-  setConn(profile, { status: "disconnected", user: "", error: "", checkedAt: Date.now() });
+
 }
 
 /** Records a live user identity discovered by Overview or another call. */
 export function markConnected(profile: string, user: string) {
   const cur = snapshot[profile];
-  if (cur?.status === "connected" && cur.user === user) return;
-  setConn(profile, { status: "connected", user, error: "", checkedAt: Date.now() });
+  if (cur?.status === "connected" && cur.user !== user) {
+    markConnectionError(profile, "Identity changed. Reconnect to continue.");
+  }
 }
 
 /** Records an auth error discovered by Overview or another call. */

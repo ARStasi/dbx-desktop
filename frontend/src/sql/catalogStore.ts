@@ -55,6 +55,16 @@ function storeKey(profile: string, authEpoch: number): string {
   return `${profile}${SEP}${authEpoch}`;
 }
 
+/** Drop all identity epochs and invalidate callbacks still in flight. */
+export function purgeCatalogs(profile: string) {
+  for (const [key, entry] of entries) {
+    if (!key.startsWith(profile + SEP)) continue;
+    entry.epoch++;
+    entries.delete(key);
+    update(entry, initialSnapshot());
+  }
+}
+
 function initialSnapshot(): CatalogSnapshot {
   return {
     all: idleLoad,
@@ -305,5 +315,36 @@ export function saveCatalogPrefs(profile: string, authEpoch: number, next: Prefs
   return SQLService.SaveCatalogPrefs(profile, next).catch((e) => {
     update(entry, { prefs: prev });
     throw e;
+  });
+}
+
+/** Completion shares the tree's in-flight reads. A sign-in change or reload
+ * invalidates the pending lookup even if its request completes much later. */
+export function completionCatalog(
+  profile: string,
+  epoch: number,
+  path: string[],
+  signal: AbortSignal,
+): Promise<CatalogSnapshot | undefined> {
+  const entry = getEntry(profile, epoch);
+  const version = entry.epoch;
+  if (!path.length) ensureCatalogs(profile, epoch);
+  else if (path.length === 1) ensureSchemas(profile, epoch, path[0]);
+  else if (path.length === 2) ensureTables(profile, epoch, path[0], path[1]);
+  else ensureColumns(profile, epoch, path[0], path[1], path[2]);
+  return new Promise(resolve => {
+    function done() {
+      const s = entry.snapshot;
+      const valid = !signal.aborted && entry.epoch === version;
+      const state = !path.length ? s.all : path.length === 1 ? s.schemas[path[0]] :
+        path.length === 2 ? s.tables[pathKey(...path)] : s.columns[pathKey(...path)];
+      if (valid && state?.state === "loading") return;
+      entry.listeners.delete(done);
+      signal.removeEventListener("abort", done);
+      resolve(valid && state?.state === "ready" ? s : undefined);
+    }
+    signal.addEventListener("abort", done);
+    entry.listeners.add(done);
+    done();
   });
 }

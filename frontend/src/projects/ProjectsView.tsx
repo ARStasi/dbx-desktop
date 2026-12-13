@@ -52,6 +52,12 @@ import {
 } from "./ProjectDialogs";
 import { JobResourceEditor, PipelineResourceEditor } from "./ResourceEditors";
 import { ProjectSecretsPanel } from "../secrets/ProjectSecretsPanel";
+import { CompareDialog } from "./CompareDialog";
+import { PythonDialog, SearchDialog } from "./ProjectTools";
+import { useWorkspaceConnection, connectWorkspace } from "../workspaces/connectionStore";
+import {useAllCapabilities} from "../access/useCapabilities";
+import { ChecksDialog } from "./ChecksDialog";
+import { enabled } from "../shared/features";
 import "./projects.css";
 
 type SideTab = "files" | "resources" | "secrets" | "git" | "ci";
@@ -62,6 +68,7 @@ type ActiveEditor =
   | null;
 
 type DialogKind =
+  | { kind: "tests" | "search" | "python" | "compare" }
   | { kind: "create" }
   | { kind: "pipeline"; tab: "stages" | "workflow" }
   | { kind: "promote"; stage: StageConfig }
@@ -278,16 +285,39 @@ export function ProjectsView(props: {
   const activeWs = activeProfile ? wsByProfile.get(activeProfile) : undefined;
   const activeSec = activeWs ? effectiveSecurity(activeWs.meta) : null;
 
+  const stageConnection = useWorkspaceConnection(activeProfile);
+  const access=useAllCapabilities()[activeProfile];
+  const completion=useMemo(() => {
+    if (!activeWs || !activeStage || stageConnection.status!=="connected" || access?.caps?.authError || access?.caps?.unityCatalog==="no") return undefined;
+    const defaults = activeWs.meta.execution;
+    const execution = {...defaults,defaultCatalog:activeStage.variables?.catalog || activeStage.catalog || defaults?.defaultCatalog,
+      defaultSchema:activeStage.variables?.schema || activeStage.schema || defaults?.defaultSchema};
+    return {workspace:{...activeWs,meta:{...activeWs.meta,execution}},authEpoch:access?.loadedEpoch??0};
+  },[activeWs,activeStage,stageConnection.status,access]);
+  const stageScope = JSON.stringify([activeId, activeStageName, activeProfile, stageConnection.user]);
+  const currentScope = useRef(stageScope);
+  currentScope.current = stageScope;
+  useEffect(() => {
+    setCellRuns({});
+    setSqlResult(null);
+    setSqlVarsPreview(null);
+    setWarehouseId("");
+    setWarehouses([]);
+    setClusters([]);
+    setComputeId("serverless");
+  }, [stageScope]);
   // Load warehouses & clusters for the active stage's workspace profile
   useEffect(() => {
-    if (!activeProfile) {
+    if (!activeProfile || stageConnection.status !== "connected") {
       setWarehouses([]);
       setWarehouseId("");
       setClusters([]);
       return;
     }
+    let current = true;
     SQLService.ListWarehouses(activeProfile)
       .then((list) => {
+        if (!current) return;
         const items = list ?? [];
         setWarehouses(items);
         setWarehouseId((cur) => {
@@ -298,11 +328,12 @@ export function ProjectsView(props: {
           return items.find((w) => w.state === "RUNNING")?.id ?? items[0]?.id ?? "";
         });
       })
-      .catch(() => setWarehouses([]));
+      .catch(() => { if (current) setWarehouses([]); });
     NotebookService.ListClusters(activeProfile)
-      .then((list) => setClusters(list ?? []))
-      .catch(() => setClusters([]));
-  }, [activeProfile, activeStage?.warehouseId]);
+      .then((list) => { if(current) setClusters(list ?? []); })
+      .catch(() => { if(current) setClusters([]); });
+    return () => { current = false; };
+  }, [stageScope, activeProfile, activeStage?.warehouseId, stageConnection.status, stageConnection.user]);
 
   const openFileContent = (fc: ProjectFileContent) => {
     setEditor({ kind: "file", file: fc });
@@ -377,6 +408,7 @@ export function ProjectsView(props: {
       return;
     }
     const resolved = await ProjectService.ResolveStageVars(detail.entry.id, activeStage.name, rawStatement);
+    if(currentScope.current!==stageScope) return;
     setSqlVarsPreview({
       subs: (resolved.substitutions ?? []).map((s) => `${s.token} → ${s.value}`),
       unresolved: resolved.unresolved ?? [],
@@ -405,7 +437,7 @@ export function ProjectsView(props: {
         stmt,
         crypto.randomUUID(),
       );
-      setSqlResult(res);
+      if (currentScope.current===stageScope) setSqlResult(res);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -415,11 +447,13 @@ export function ProjectsView(props: {
 
   const runPythonCode = async (key: string, rawCode: string) => {
     if (!detail || !activeStage || !activeProfile || editor?.kind !== "file") return;
+    if (stageConnection.status!=="connected") {setError("Connect the bound workspace before running code.");return;}
     if (activeSec?.readOnly) {
       setError(`Workspace "${activeProfile}" is read-only — notebook execution is blocked.`);
       return;
     }
     const resolved = await ProjectService.ResolveStageVars(detail.entry.id, activeStage.name, rawCode);
+    if(currentScope.current!==stageScope) return;
     const runId = crypto.randomUUID();
     const computeName =
       computeId === "serverless"
@@ -437,13 +471,13 @@ export function ProjectsView(props: {
         resolved.text,
         runId,
       );
-      setCellRuns((cur) => ({
+      if (currentScope.current===stageScope) setCellRuns((cur) => ({
         ...cur,
         [key]: { ...cur[key], phase: "done", result: res },
       }));
     } catch (e) {
       setError(errorText(e));
-      setCellRuns((cur) => ({
+      if(currentScope.current===stageScope) setCellRuns((cur) => ({
         ...cur,
         [key]: { ...cur[key], phase: "done" },
       }));
@@ -728,6 +762,9 @@ export function ProjectsView(props: {
               >
                 Validate
               </button>
+              {activeProfile && stageConnection.status!=="connected" && <button type="button" className="btn small" disabled={stageConnection.status==="connecting"} onClick={()=>connectWorkspace(activeProfile,true)}>Connect {activeProfile}</button>}
+              {enabled("D3") && <button type="button" className="btn small" onClick={()=>setDialog({kind:"compare"})}>Compare</button>}
+              {enabled("D2") && <button type="button" className="btn small" disabled={bundleBusy} onClick={()=>setDialog({kind:"tests"})}>Test</button>}
               <button
                 type="button"
                 className="btn small"
@@ -844,9 +881,10 @@ export function ProjectsView(props: {
                 <>
                   <div className="proj-side-toolbar">
                     <span className="muted" style={{ fontSize: 11, fontWeight: 600 }}>
-                      PROJECT FILES
+                      FILES
                     </span>
                     <div style={{ display: "flex", gap: 4 }}>
+                      {enabled("D4") && <button type="button" className="btn small" onClick={()=>setDialog({kind:"search"})}>Search</button>}
                       <button
                         type="button"
                         className="btn small"
@@ -939,7 +977,7 @@ export function ProjectsView(props: {
                 <ProjectSecretsPanel
                   projectPath={detail.entry.path}
                   stageLabel={activeStage?.label || activeStage?.name || "Stage"}
-                  profile={activeProfile}
+                  profile={stageConnection.status==="connected"?activeProfile:""}
                   stageVars={{
                     ...(activeStage?.variables ?? {}),
                     ...(activeStage?.catalog ? { catalog: activeStage.catalog, "stage.catalog": activeStage.catalog } : {}),
@@ -969,7 +1007,7 @@ export function ProjectsView(props: {
                 <GitHubPanel
                   projectId={detail.entry.id}
                   mode={sideTab}
-                  activeStage={activeStage}
+                  activeStage={stageConnection.status==="connected"?activeStage:undefined}
                   defaultBranch={detail.pipeline.defaultBranch || "main"}
                   hasWorkflow={detail.hasWorkflow}
                   onOpenWorkflowConfig={() => setDialog({ kind: "pipeline", tab: "workflow" })}
@@ -1029,6 +1067,7 @@ export function ProjectsView(props: {
                         {dirty && <span className="badge warn">Unsaved</span>}
                       </div>
                       <div className="proj-header-right">
+                        {enabled("D4") && editor.file.kind==="python" && <button className="btn small" onClick={()=>setDialog({kind:"python"})}>Analyze Python</button>}
                         {editor.file.kind === "sql" && (
                           <>
                             <select
@@ -1135,6 +1174,7 @@ export function ProjectsView(props: {
                       <>
                         <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
                           <Editor
+                            completion={completion}
                             ref={sqlEditorRef}
                             docKey={editor.file.absPath}
                             initial={editor.file.content}
@@ -1206,6 +1246,7 @@ export function ProjectsView(props: {
                               </div>
                             </div>
                             <CellEditor
+                              completion={completion}
                               initial={cell.source}
                               onChange={(src) => {
                                 setCells((cur) => cur.map((c) => (c.id === cell.id ? { ...c, source: src } : c)));
@@ -1492,6 +1533,18 @@ export function ProjectsView(props: {
             if (created) setEditor({ kind: "pipeline", pipeline: created });
           }}
         />
+      )}
+
+      {dialog?.kind==="compare" && detail && <CompareDialog detail={detail} workspaces={selectableWs} active={activeStageName} onClose={()=>setDialog(null)}/>}
+      {dialog?.kind==="python" && <PythonDialog source={content} editor={scriptEditorRef.current} onClose={()=>setDialog(null)}/>}
+      {dialog?.kind==="search" && detail && <SearchDialog projectId={detail.entry.id} dirty={dirty}
+        onClose={()=>setDialog(null)} onChange={()=>{setEditor(null);loadDetail(detail.entry.id);}}
+        onOpen={path=>{
+          setDialog(null);
+          ProjectService.ReadFile(detail.entry.id,path).then(openFileContent).catch(e=>setError(errorText(e)));
+        }}/>}
+      {dialog?.kind === "tests" && detail && activeStage && (
+        <ChecksDialog detail={detail} stage={activeStage.name} profile={activeProfile} onClose={()=>setDialog(null)}/>
       )}
 
       {dialog?.kind === "confirm-deploy" && (

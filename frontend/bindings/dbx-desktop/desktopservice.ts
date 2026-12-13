@@ -36,6 +36,14 @@ export function NotifyCompletion(c: $models.Completion): $CancellablePromise<voi
 }
 
 /**
+ * NotifyIncident intentionally accepts no free-form text or resource data.
+ * The notification only opens Operations. A drill-down verifies the identity.
+ */
+export function NotifyIncident(): $CancellablePromise<void> {
+    return $Call.ByID(362638818);
+}
+
+/**
  * PickQueriesDir opens a native folder picker for the local scratchpads root.
  */
 export function PickQueriesDir(): $CancellablePromise<string> {

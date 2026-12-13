@@ -66,14 +66,14 @@ type GraduateResult struct {
 
 // PromotionPRResult summarizes a stage-gated promotion handoff to GitHub / GHE.
 type PromotionPRResult struct {
-	Stage      string                 `json:"stage"`
-	Branch     string                 `json:"branch"`
-	BaseBranch string                 `json:"baseBranch"`
+	Stage      string                   `json:"stage"`
+	Branch     string                   `json:"branch"`
+	BaseBranch string                   `json:"baseBranch"`
 	Validation bundles.ValidationResult `json:"validation"`
-	Plan       *bundles.PlanResult    `json:"plan,omitempty"`
-	PR         gitcli.CreatePRResult  `json:"pr"`
-	Pushed     bool                   `json:"pushed"`
-	PushNote   string                 `json:"pushNote,omitempty"`
+	Plan       *bundles.PlanResult      `json:"plan,omitempty"`
+	PR         gitcli.CreatePRResult    `json:"pr"`
+	Pushed     bool                     `json:"pushed"`
+	PushNote   string                   `json:"pushNote,omitempty"`
 }
 
 // ProjectService exposes local Databricks project management, DABs operations,
@@ -82,8 +82,10 @@ type ProjectService struct {
 	ws   *WorkspaceService
 	emit func(bundles.StreamEvent)
 
-	mu      sync.Mutex
-	running map[string]context.CancelFunc
+	mu       sync.Mutex
+	running  map[string]context.CancelFunc
+	checksMu sync.Mutex
+	reviews  map[string]projectReview
 }
 
 // NewProjectService creates a ProjectService sharing the workspace service.
@@ -607,7 +609,7 @@ func (s *ProjectService) DeployStage(projectID, stageName, runID string) (bundle
 
 	ctx, cancel := s.registerRun(runID)
 	defer s.finishRun(runID, cancel)
-	return bundles.Deploy(ctx, opts, s.emitBundleEvent), nil
+	return s.deployWithEvidence(ctx, opts, st)
 }
 
 // RunResource runs one Lakeflow Job or Pipeline resource via `databricks bundle run`.
@@ -731,6 +733,11 @@ func (s *ProjectService) PromoteStageViaPR(projectID, stageName, branchName, tit
 		return out, err
 	}
 	out.PR = prRes
+	if prRes.Created {
+		e := CheckEvent{Stage: st.Name, Target: st.Target, Delivery: st.Delivery, Profile: detail.StageProfiles[st.Name], Name: "@promotion", Status: "remote checks unverified", Required: st.RequiredChecks, Link: prRes.URL}
+		e.Digest, _, _ = projects.TestInputs(detail.Entry.Path)
+		_ = s.recordCheck(projectID, e)
+	}
 	return out, nil
 }
 
@@ -838,7 +845,7 @@ func (s *ProjectService) bundleOpts(projectID, stageName, runID string) (bundles
 func (s *ProjectService) checkWriteAllowed(profile, action string) error {
 	meta, err := s.ws.store.Meta(profile)
 	if err != nil {
-		return nil
+		return err
 	}
 	if meta.Security.ReadOnly || meta.Security.Level == "read-only" {
 		return fmt.Errorf("workspace %q is configured as read-only — %s is blocked", profile, action)

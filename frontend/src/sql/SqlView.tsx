@@ -14,6 +14,10 @@ import { CatalogTree } from "./CatalogTree";
 import { toCSV } from "./csv";
 import { Editor, type EditorHandle } from "./Editor";
 import { HistoryPanel } from "./HistoryPanel";
+import { Workbook, type Seed } from "../workbook/Workbook";
+import { enabled } from "../shared/features";
+import { initialLayout, schemaKey, type Layout } from "./explore";
+import { ExploreResult } from "./ExploreResult";
 import { ResultsGrid } from "./ResultsGrid";
 import { PlaceBanner, ScratchPanel, TagBar } from "./ScratchFiles";
 import { ConflictDialog, ConvertToLocalDialog, SaveToWorkspaceDialog, WorkspacePanel, WsIcon } from "./WorkspaceFiles";
@@ -48,6 +52,8 @@ interface Run {
   statement: string;
   startedAt: number;
   result?: Result;
+  layout?: Layout;
+  origin: string;
 }
 
 type Side = "catalog" | "scratch" | "workspace" | "history";
@@ -97,6 +103,8 @@ export function SqlView(props: {
   authEpoch?: number;
   includeVolumes?: boolean;
   openRequest?: Completion | null;
+  workbookRequest?: {id:string;path:string};
+  onSearchAll?: (term: string) => void;
   draftQuery?: { id: string; sql: string } | null;
   onOpenVolume?: (path: string) => void;
   onGraduateFile?: (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => void;
@@ -133,6 +141,16 @@ export function SqlView(props: {
   const [pushing, setPushing] = useState<string[]>([]);
   /** Bumped after each workspace save so the Workspace panel refreshes. */
   const [wsKey, setWsKey] = useState(0);
+  const [book, setBook] = useState<Seed>();
+  const [recentBook,setRecentBook]=useState<{id:string;path:string}>();
+  useEffect(()=>{
+    if(!props.workbookRequest||!enabled("A2")||!enabled("A3"))return;
+    setBook(current=>current??{sql:""});
+    setRecentBook(props.workbookRequest);setShowBook(true);
+  },[props.workbookRequest]);
+  const [showBook, setShowBook] = useState(false);
+  const inBook = !!book && showBook && enabled("A2") && enabled("A3");
+  useEffect(()=>{ if (props.draftQuery || props.openRequest) setShowBook(false); },[props.draftQuery,props.openRequest]);
   const [genieOpen, setGenieOpen] = useState(false);
   const [genieWidth, setGenieWidth] = useState(390);
   const [hasSelection, setHasSelection] = useState(false);
@@ -346,23 +364,21 @@ export function SqlView(props: {
     if (loaded && props.openRequest) openPath(props.openRequest.path);
   }, [loaded, props.openRequest, openPath]);
 
+  const openDraft = useCallback(async (sqlText:string) => {
+    try {
+      const t = await SQLService.NewQueryFile(profile);
+      await SQLService.WriteQueryFile(t.file.path, sqlText);
+      const opened = toTab(await SQLService.OpenQueryFileWithMeta(profile, t.file.path));
+      setTabs((ts) => [...ts, opened]);
+      setActive(opened.path);
+    } catch (e) { setNotice(errorText(e)); }
+  }, [profile]);
   const handledDraftRef = useRef("");
   useEffect(() => {
     if (!loaded || !props.draftQuery || handledDraftRef.current === props.draftQuery.id) return;
     handledDraftRef.current = props.draftQuery.id;
-    const sqlText = props.draftQuery.sql;
-    (async () => {
-      try {
-        const t = await SQLService.NewQueryFile(profile);
-        await SQLService.WriteQueryFile(t.file.path, sqlText);
-        const opened = toTab(await SQLService.OpenQueryFileWithMeta(profile, t.file.path));
-        setTabs((ts) => [...ts, opened]);
-        setActive(opened.path);
-      } catch (e) {
-        setNotice(errorText(e));
-      }
-    })();
-  }, [loaded, props.draftQuery, profile]);
+    openDraft(props.draftQuery.sql);
+  }, [loaded, props.draftQuery, openDraft]);
 
   const newTab = async () => {
     try {
@@ -499,6 +515,7 @@ export function SqlView(props: {
   useEffect(() => {
     if (!props.visible) return;
     const onKey = (e: KeyboardEvent) => {
+      if (inBook) return;
       if (e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         if (document.querySelector("dialog[open]") || !active) return;
         const tag = (e.target as HTMLElement)?.tagName;
@@ -525,7 +542,7 @@ export function SqlView(props: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props.visible, active, genieDisabled]);
+  }, [props.visible, active, genieDisabled, inBook]);
 
   const pickFile = async () => {
     try {
@@ -620,7 +637,9 @@ export function SqlView(props: {
     if (!path) return;
     await saveNow(path);
     const runId = crypto.randomUUID();
-    setRuns((rs) => ({ ...rs, [path]: { runId, statement, startedAt: Date.now() } }));
+    const oldLayout = runsRef.current[path]?.layout;
+    const origin = profile + " / " + (warehouse?.name || warehouseId);
+    setRuns((rs) => ({ ...rs, [path]: { runId, statement, startedAt: Date.now(), origin } }));
     const currentTab = tabsRef.current.find((t) => t.path === path);
     let result: Result;
     try {
@@ -636,10 +655,14 @@ export function SqlView(props: {
     } catch (e) {
       result = { statementId: "", status: "FAILED", columns: [], rows: [], truncated: false, error: errorText(e), durationMs: 0 };
     }
+    const compatible = oldLayout && oldLayout.schema === schemaKey(result.columns ?? []);
+    const layout = compatible ? oldLayout : initialLayout(result.columns ?? []);
+    if (result.status === "SUCCEEDED" && oldLayout && !compatible)
+      setNotice("Result columns changed. Chart and grid settings were reset. Choose fields again.");
     // The tab may have been renamed while the query ran; find the run by its id.
     setRuns((rs) => {
       const key = Object.keys(rs).find((k) => rs[k].runId === runId);
-      return key ? { ...rs, [key]: { ...rs[key], result } } : rs;
+      return key ? { ...rs, [key]: { ...rs[key], result, layout } } : rs;
     });
     loadHistory();
     loadWarehouses();
@@ -819,7 +842,10 @@ export function SqlView(props: {
       }
       data-file-drop-target
     >
-      <aside className="side" ref={sideRef} aria-label="Browser">
+      {book && enabled("A2") && enabled("A3") && <div className="workbook-host" hidden={!inBook}>
+        <Workbook workspace={ws} warehouses={warehouses} seed={book} recent={recentBook} onClose={()=>{setRecentBook(undefined);setBook(undefined);setShowBook(false);}}/>
+      </div>}
+      <aside hidden={inBook} className="side" ref={sideRef} aria-label="Browser">
         <div
           className={`side-resizer${sideResizing ? " active" : ""}`}
           onMouseDown={startSideResize}
@@ -833,6 +859,7 @@ export function SqlView(props: {
           ))}
         </div>
         <CatalogTree
+          onSearchAll={props.onSearchAll}
           profile={profile}
           authEpoch={props.authEpoch}
           includeVolumes={props.includeVolumes}
@@ -900,7 +927,7 @@ export function SqlView(props: {
         )}
       </aside>
 
-      <section className="work">
+      <section className="work" hidden={inBook}>
         <div className="tabstrip" role="tablist" aria-label="Open queries">
           {tabs.map((t) => (
             <div
@@ -960,6 +987,7 @@ export function SqlView(props: {
               </button>
             </div>
           ))}
+          {enabled("A2") && enabled("A3") && <button className="btn small" onClick={()=>{if(!book)setBook({sql:""});setShowBook(true);}}>{book?"Resume workbook":"Workbooks"}</button>}
           <button className="qtab-add" onClick={newTab} aria-label="New query" title="New query">
             ＋
           </button>
@@ -1149,6 +1177,7 @@ export function SqlView(props: {
         <div className="editor-pane">
           {activeTab ? (
             <Editor
+              completion={{ workspace: ws, authEpoch: props.authEpoch }}
               ref={editor}
               docKey={activeTab.path}
               initial={activeTab.content}
@@ -1211,7 +1240,13 @@ export function SqlView(props: {
             </div>
           )}
           {result?.status === "CANCELED" && <div className="empty">The statement was cancelled.</div>}
-          {result?.status === "SUCCEEDED" && (
+          {result?.status === "SUCCEEDED" && run?.layout && result.columns?.length && enabled("A2") ?
+            <ExploreResult key={run.runId} result={result} layout={run.layout} origin={run.origin}
+              name={activeTab?.name ?? "result"} statement={run.statement} startedAt={run.startedAt}
+              onWorkbook={enabled("A3") && !book ? ()=>{setBook({sql:run.statement,result,layout:run.layout,origin:run.origin,at:run.startedAt});setShowBook(true);} : undefined}
+              onDraft={openDraft}
+              onChange={layout => setRuns(rs => ({...rs,[active]:{...rs[active],layout}}))} />
+          : result?.status === "SUCCEEDED" && (
             <>
               <div className="result-status">
                 {(result.columns?.length ?? 0) > 0 ? (
@@ -1244,7 +1279,7 @@ export function SqlView(props: {
         </div>
       </section>
 
-      {genieOpen && !genieDisabled && (
+      {genieOpen && !genieDisabled && !inBook && (
         <GeniePanel
           surface="sql"
           profile={profile}

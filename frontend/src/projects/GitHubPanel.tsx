@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GitService, type GitFolderSyncResult } from "../../bindings/dbx-desktop";
 import type {
   BranchInfo,
@@ -9,6 +9,8 @@ import type {
 } from "../../bindings/dbx-desktop/internal/gitcli/models";
 import type { StageConfig } from "../../bindings/dbx-desktop/internal/projects/models";
 import { errorText, openExternal } from "../lib";
+import { enabled } from "../shared/features";
+import { CellDiff } from "./ProjectTools";
 import { parseUnifiedDiff } from "./model";
 
 export function GitHubPanel(props: {
@@ -91,13 +93,21 @@ export function GitHubPanel(props: {
     }
   }, [mode, status?.isRepo, refreshCI]);
 
+  const diffRequest = useRef(0);
+  useEffect(() => {
+    diffRequest.current++;
+    setSelectedFile(null);
+    setDiffText("");
+  }, [projectId]);
   const loadDiff = async (path: string, staged: boolean) => {
+    const generation = ++diffRequest.current;
+    setDiffText("");
     setSelectedFile({ path, staged });
     try {
       const d = await GitService.Diff(projectId, path, staged);
-      setDiffText(d || "(no diff output)");
+      if (generation===diffRequest.current) setDiffText(d || "(no diff output)");
     } catch (e) {
-      setDiffText(errorText(e));
+      if (generation===diffRequest.current) setDiffText(errorText(e));
     }
   };
 
@@ -513,6 +523,7 @@ export function GitHubPanel(props: {
               Close diff
             </button>
           </div>
+          {enabled("D4") && selectedFile.path.endsWith(".py") && <CellDiff key={JSON.stringify([projectId,selectedFile])} projectId={projectId} {...selectedFile}/>}
           <div className="proj-diff-box">
             {diffLines.map((l, idx) => (
               <div key={idx} className={`proj-diff-line ${l.kind}`}>

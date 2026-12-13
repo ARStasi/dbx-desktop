@@ -29,6 +29,10 @@ export function ActiveProjectID(): $CancellablePromise<string> {
     return $Call.ByID(3800689134);
 }
 
+export function ApplyProjectEdits(ticket: string, paths: string[] | null, confirmed: boolean): $CancellablePromise<$models.ProjectEdits> {
+    return $Call.ByID(3710158898, ticket, paths, confirmed);
+}
+
 /**
  * BindStageProfile maps one pipeline stage to a local ~/.databrickscfg profile.
  */
@@ -41,6 +45,14 @@ export function BindStageProfile(projectID: string, stageName: string, profile: 
  */
 export function CancelBundleRun(runID: string): $CancellablePromise<void> {
     return $Call.ByID(2892108251, runID);
+}
+
+/**
+ * CompareStage reads one explicitly mapped resource. Only successful complete
+ * snapshots may participate in an absence classification.
+ */
+export function CompareStage(r: $models.CompareRequest): $CancellablePromise<$models.CompareSnapshot> {
+    return $Call.ByID(700689667, r);
 }
 
 /**
@@ -102,6 +114,14 @@ export function GraduateScratchFile(req: projects$0.GraduateRequest): $Cancellab
 }
 
 /**
+ * Diagnostics run against the open buffer on stdin, in a private empty folder.
+ * Isolated mode excludes the project and PYTHONPATH from interpreter startup.
+ */
+export function InspectPython(source: string, line: number, column: number): $CancellablePromise<$models.PythonReport> {
+    return $Call.ByID(1081410526, source, line, column);
+}
+
+/**
  * ListProjects returns all registered local projects with lightweight status.
  */
 export function ListProjects(): $CancellablePromise<$models.ProjectSummary[] | null> {
@@ -114,6 +134,10 @@ export function ListProjects(): $CancellablePromise<$models.ProjectSummary[] | n
  */
 export function LoadProject(id: string): $CancellablePromise<$models.ProjectDetail> {
     return $Call.ByID(351182345, id);
+}
+
+export function NotebookDiff(id: string, rel: string, staged: boolean): $CancellablePromise<$models.NotebookVersions> {
+    return $Call.ByID(1917945238, id, rel, staged);
 }
 
 /**
@@ -137,6 +161,10 @@ export function PlanStage(projectID: string, stageName: string): $CancellablePro
     return $Call.ByID(2445603127, projectID, stageName);
 }
 
+export function ProjectChecks(id: string, stage: string, identity: $models.JobScope): $CancellablePromise<$models.CheckPlan> {
+    return $Call.ByID(4274639732, id, stage, identity);
+}
+
 /**
  * PromoteStageViaPR validates a bundle, optionally attaches a read-only plan
  * summary, ensures the branch is pushed, and creates a GitHub / GHE PR for
@@ -153,6 +181,10 @@ export function ReadFile(projectID: string, relPath: string): $CancellablePromis
     return $Call.ByID(1365949130, projectID, relPath);
 }
 
+export function RecentDeployments(who: $models.OperationsIdentity): $CancellablePromise<$models.DeploymentContext[] | null> {
+    return $Call.ByID(598789245, who);
+}
+
 /**
  * RemoveProject unregisters a project from settings.json without deleting files.
  */
@@ -165,6 +197,10 @@ export function RemoveProject(id: string): $CancellablePromise<void> {
  */
 export function ResolveStageVars(projectID: string, stageName: string, text: string): $CancellablePromise<projects$0.ResolvedText> {
     return $Call.ByID(1662655716, projectID, stageName, text);
+}
+
+export function RunProjectChecks(req: $models.CheckRequest): $CancellablePromise<$models.CheckPlan> {
+    return $Call.ByID(368839087, req);
 }
 
 /**
@@ -193,6 +229,10 @@ export function SavePipelineConfig(projectID: string, cfg: projects$0.PipelineCo
  */
 export function SavePipelineResource(projectID: string, pipe: projects$0.PipelineResource): $CancellablePromise<$models.ProjectDetail> {
     return $Call.ByID(610627439, projectID, pipe);
+}
+
+export function SearchProject(id: string, find: string, replacement: string, filter: string): $CancellablePromise<$models.SearchReview> {
+    return $Call.ByID(389305913, id, find, replacement, filter);
 }
 
 /**

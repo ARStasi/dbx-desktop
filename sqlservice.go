@@ -77,9 +77,10 @@ type SQLService struct {
 	// mirrorDir holds local copies of workspace files, one folder per profile.
 	mirrorDir string
 
-	mu      sync.Mutex
-	running map[string]context.CancelFunc
-	mirrors map[string]*wsfiles.Mirror
+	mu          sync.Mutex
+	running     map[string]context.CancelFunc
+	mirrors     map[string]*wsfiles.Mirror
+	recentBooks []bookReference
 }
 
 // NewSQLService shares the workspace service's clients and settings.

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TableRef, VolumeEntry, VolumeSummary } from "../../bindings/dbx-desktop";
 import type { VisibilityPrefs } from "../../bindings/dbx-desktop/internal/settings/models";
 import type { Column } from "../../bindings/dbx-desktop/internal/sqlexec/models";
+import { enabled } from "../shared/features";
 import { errorText, openExternal } from "../lib";
 import { formatBytes } from "../volumes/paths";
 import { filterCatalogsByVisibility } from "../workspaces/model";
@@ -809,6 +810,7 @@ export function CatalogTree(props: {
   /** Called with what was picked; the host turns it into text for its editor with catalogSnippet. */
   onInsert: (item: CatalogItem) => void;
   onOpenVolume?: (path: string) => void;
+  onSearchAll?: (search: string) => void;
 }) {
   const { profile, authEpoch = 0, includeVolumes = true, hidden = false } = props;
   const snap = useCatalogStore(profile, authEpoch);
@@ -932,6 +934,11 @@ export function CatalogTree(props: {
             <Icon kind="help" />
           </button>
         </div>
+        {props.onSearchAll && enabled("A1") && !props.visibility?.hiddenViews?.includes("data") && (
+          <button className="link" onClick={() => props.onSearchAll?.(q)}>
+            Search all visible metadata
+          </button>
+        )}
         {helpOpen && <CatalogHelp includeVolumes={includeVolumes} onClose={() => setHelpOpen(false)} />}
       </div>
 

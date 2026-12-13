@@ -34,6 +34,18 @@ export interface BundleVar {
     "default"?: string;
 }
 
+export interface Check {
+    "name": string;
+    "kind": string;
+    "path": string;
+    "assertion"?: string;
+    "expected"?: string;
+    "column"?: string;
+    "parameters"?: { [_ in string]?: string } | null;
+    "stages"?: string[] | null;
+    "timeout"?: number;
+}
+
 /**
  * FileNode represents a file or folder inside a project tree.
  */
@@ -113,6 +125,14 @@ export interface JobTask {
     "environmentKey"?: string;
     "dependsOn"?: string[] | null;
     "parameters"?: { [_ in string]?: string } | null;
+}
+
+export interface Match {
+    "path": string;
+    "count": number;
+    "line": number;
+    "preview": string;
+    "digest": string;
 }
 
 /**
@@ -226,6 +246,12 @@ export interface ScaffoldRequest {
     "authMethod"?: string;
 }
 
+export interface SearchResult {
+    "matches": Match[] | null;
+    "limited": boolean;
+    "scanned": number;
+}
+
 /**
  * StageConfig describes one deployment environment in a project's pipeline.
  * It is portable across teammates: it never stores local ~/.databrickscfg
@@ -269,6 +295,7 @@ export interface StageConfig {
     "warehouseId"?: string;
     "variables"?: { [_ in string]?: string } | null;
     "requirePlan"?: boolean;
+    "requiredChecks"?: string[] | null;
     "requireTests"?: boolean;
 }
 

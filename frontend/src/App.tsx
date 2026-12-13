@@ -3,6 +3,12 @@ import { Events } from "@wailsio/runtime";
 import { WorkspaceService, type AppStatus, type Completion, type Workspace } from "../bindings/dbx-desktop";
 import type { ExplorerPrefs } from "../bindings/dbx-desktop/internal/settings/models";
 import { capabilityHas, useAllCapabilities } from "./access/useCapabilities";
+import { Operations } from "./operations/Operations";
+import { useQuickLinks } from "./shared/useQuickLinks";
+import { titles } from "./shared/perspectives";
+import { enabled } from "./shared/features";
+import type { ResourceRef } from "./shared/resource";
+import { getConnection } from "./workspaces/connectionStore";
 import { DesktopSettings } from "./DesktopSettings";
 import { AddWorkspaceDialog, RemoveWorkspaceDialog, SigningInDialog } from "./dialogs";
 import { displayName, errorText } from "./lib";
@@ -29,7 +35,7 @@ import { WorkspaceExplorer } from "./workspaces/WorkspaceExplorer";
 import { WorkspacePane } from "./workspaces/WorkspacePane";
 import "./workspaces/workspaces.css";
 
-type AppView = "workspace" | "projects" | "profiles" | "status" | "settings";
+type AppView = "operations" | "workspace" | "projects" | "profiles" | "status" | "settings";
 
 type Dialog =
   | { kind: "add"; initialGroup?: string }
@@ -38,7 +44,7 @@ type Dialog =
   | { kind: "signing-in"; ws: Workspace }
   | null;
 
-const VALID_VIEWS = new Set<WorkspaceView>(["overview", "sql", "notebooks", "volumes", "secrets", "insights"]);
+const VALID_VIEWS = new Set<WorkspaceView>(["overview", "jobs", "data", "sql", "notebooks", "volumes", "secrets", "insights"]);
 
 function normalizeView(v: string | undefined): WorkspaceView {
   if (v && VALID_VIEWS.has(v as WorkspaceView)) return v as WorkspaceView;
@@ -47,6 +53,8 @@ function normalizeView(v: string | undefined): WorkspaceView {
 
 function appViewTitle(v: AppView): string {
   switch (v) {
+    case "operations":
+      return "Operations";
     case "projects":
       return "Projects & Deploy";
     case "profiles":
@@ -76,6 +84,12 @@ export default function App() {
   const [workspaceViews, setWorkspaceViews] = useState<Record<string, WorkspaceView>>({});
   const [focusedProfile, setFocusedProfile] = useState("");
 
+  const [, updateFeatures] = useState(0);
+  const [operationsOpen, setOperationsOpen] = useState(false);
+  const [destination, setDestination] = useState<ResourceRef>();
+  const [backTitle, setBackTitle] = useState("");
+  const [back, setBack] = useState<(() => void) | null>(null);
+  const navigation = useRef(0);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [error, setError] = useState("");
   const [authEpoch, setAuthEpoch] = useState<Record<string, number>>({});
@@ -201,6 +215,8 @@ export default function App() {
   const openWorkspace = useCallback(
     (ws: Workspace, view?: WorkspaceView, opts?: { inSplit?: boolean }) => {
       const profile = ws.profile.name;
+      setDestination(undefined);
+      setBack(null);
       const inSplit = !!opts?.inSplit;
       const targetView = view ?? workspaceViews[profile] ?? normalizeView(ws.meta.navigation?.lastView);
 
@@ -247,7 +263,7 @@ export default function App() {
       }).catch(() => {});
 
       // Connect this workspace on demand without blocking UI.
-      connectWorkspace(profile).catch(() => {});
+      if (!ws.meta.manualConnect) connectWorkspace(profile).catch(() => {});
     },
     [openProfiles, primaryProfile, splitProfile, workspaceViews, persistLayout],
   );
@@ -255,6 +271,10 @@ export default function App() {
   const changeWorkspaceView = useCallback(
     (ws: Workspace, nextView: WorkspaceView) => {
       const profile = ws.profile.name;
+      if (nextView !== "notebooks") {
+        setDestination(undefined);
+        setBack(null);
+      }
       setWorkspaceViews((cur) => ({ ...cur, [profile]: nextView }));
       WorkspaceService.PatchNavigation(profile, {
         lastView: nextView,
@@ -267,6 +287,8 @@ export default function App() {
 
   const closeWorkspaceTab = useCallback(
     (profile: string) => {
+      setDestination(undefined);
+      setBack(null);
       const nextOpen = openProfiles.filter((p) => p !== profile);
       let nextPrimary = primaryProfile;
       let nextSplit = splitProfile;
@@ -346,6 +368,7 @@ export default function App() {
     const offSettings = Events.On("desktop-settings", () => setAppView("settings"));
     const offCompletion = Events.On("completion-open", async (event) => {
       const c = event.data;
+      if (c.kind === "operations" && enabled("O1") && enabled("X2")) { setAppView("operations"); return; }
       if (c.kind !== "sql" && c.kind !== "notebooks") return;
       try {
         const wsList = (await WorkspaceService.ListWorkspaces()) ?? [];
@@ -424,7 +447,57 @@ export default function App() {
   const splitWs = splitProfile && splitProfile !== primaryProfile ? wsByProfile.get(splitProfile) : undefined;
   const quickSwitchWs = (focusedProfile ? wsByProfile.get(focusedProfile) : undefined) ?? primaryWs;
   const quickSwitchCaps = quickSwitchWs ? allCaps[quickSwitchWs.profile.name]?.caps : null;
+  const quickLinks = useQuickLinks(quickSwitchOpen && enabled("X1") && quickSwitchWs && getConnection(quickSwitchWs.profile.name).user===quickSwitchCaps?.user ? quickSwitchWs : undefined, quickSwitchCaps);
   const quickSwitchCanSQL = isViewVisible(quickSwitchWs, "sql", (id, optIn) => capabilityHas(quickSwitchCaps, id, optIn));
+
+  const openResource = async (ref: ResourceRef) => {
+    const seq = ++navigation.current;
+    const ws = wsByProfile.get(ref.profile);
+    const conn = getConnection(ref.profile);
+    const view = ref.kind === "table" ? "data" : ref.kind === "insights" ? "insights" : "jobs";
+    const origin = document.activeElement;
+    if (!ws || conn.status !== "connected" || conn.user !== ref.user ||
+      !isViewVisible(ws, view, (id, opt) => capabilityHas(allCaps[ref.profile]?.caps, id, opt))) {
+      setError("Connect the target profile and check access to this view.");
+      return;
+    }
+    try {
+      await WorkspaceService.VerifyResource(ref.profile, ref.user, ref.workspaceId, view);
+      if (navigation.current !== seq || getConnection(ref.profile) !== conn) return;
+      setError("");
+      openWorkspace(ws, view);
+      setBackTitle(appView === "workspace" && primaryWs ? displayName(primaryWs) : appViewTitle(appView));
+      setBack(() => () => {
+        setAppView(appView);
+        setPrimaryProfile(primaryProfile);
+        setFocusedProfile(focusedProfile);
+        setSplitProfile(splitProfile);
+        setWorkspaceViews(workspaceViews);
+        persistLayout(openProfiles.includes(ref.profile) ? openProfiles : [...openProfiles,ref.profile],splitProfile);
+        WorkspaceService.PatchNavigation(ref.profile, {
+          lastView: workspaceViews[ref.profile] ?? normalizeView(ws.meta.navigation?.lastView),
+          expanded: !!ws.meta.navigation?.expanded,
+          lastUsedAt: Date.now(),
+        }).catch(() => {});
+        setDestination(undefined);
+        setBack(null);
+        if (primaryProfile) WorkspaceService.SetActive(primaryProfile).catch(() => {});
+        requestAnimationFrame(() => { if (origin instanceof HTMLElement) origin.focus({ preventScroll: true }); });
+      });
+      setDestination(ref);
+    } catch (err) {
+      if (seq === navigation.current) setError(errorText(err));
+    }
+  };
+
+  useEffect(() => {
+    navigation.current++;
+    if (appView === "operations") setOperationsOpen(true);
+    if (appView !== "workspace") {
+      setDestination(undefined);
+      setBack(null);
+    }
+  }, [appView, primaryProfile, splitProfile, workspaceViews]);
 
   const closeAndReload = () => {
     setDialog(null);
@@ -632,6 +705,13 @@ export default function App() {
           </div>
         )}
 
+        {enabled("O1") && (operationsOpen || appView === "operations" || (enabled("X2") && localStorage.getItem("dbx.watch.enabled") === "true")) &&
+          <main className="content" hidden={appView !== "operations"}>
+            <Operations workspaces={selectable} visible={appView === "operations"} onOpen={openResource} cloudStatus={cloudStatus} />
+          </main>}
+        {appView === "workspace" && destination?.profile === primaryProfile && back &&
+          <div className="resource-back"><button className="btn small" onClick={back}>← Back to {backTitle}</button></div>}
+
         {/* Mounted simultaneously for every open workspace so switching workspaces or
             toggling split view never drops SQL results, Python sessions, or paths. */}
         <div
@@ -664,6 +744,17 @@ export default function App() {
                 view={wsView}
                 authEpoch={authEpoch[p] ?? 0}
                 completion={completion}
+                actions={{
+                  view: v=>changeWorkspaceView(ws,v), openResource,
+                  projects: id=>{setProjectRequest(id?{projectId:id}:null);setAppView("projects");},
+                  operations: ()=>setAppView("operations"),
+                  sql: f=>{
+                    changeWorkspaceView(ws,"sql");
+                    setCompletion({id:crypto.randomUUID(),kind:"sql",profile:p,path:f.path,name:f.name,status:"finished"});
+                  },
+                }}
+                target={destination?.profile === p ? destination : undefined}
+                onBack={destination?.profile === p ? back ?? undefined : undefined}
                 sqlDraft={sqlDraft}
                 volumeTarget={volumeTarget}
                 onChangeView={(next) => changeWorkspaceView(ws, next)}
@@ -707,7 +798,7 @@ export default function App() {
 
         <main
           className={`content${appView === "projects" ? " flush" : ""}`}
-          hidden={appView === "workspace" && !!primaryWs}
+          hidden={appView === "operations" || (appView === "workspace" && !!primaryWs)}
         >
           {appView === "projects" ? (
             <ProjectsView
@@ -716,7 +807,10 @@ export default function App() {
               onConsumeRequest={() => setProjectRequest(null)}
             />
           ) : appView === "settings" ? (
-            <DesktopSettings />
+            <DesktopSettings onFeaturesChanged={() => {
+              updateFeatures(n => n + 1);
+              if (!enabled("O1")) setOperationsOpen(false);
+            }} />
           ) : appView === "status" ? (
             <CloudStatus state={cloudStatus} />
           ) : appView === "profiles" ? (
@@ -810,8 +904,20 @@ export default function App() {
       )}
       {quickSwitchOpen && quickSwitchWs && (
         <ScratchpadQuickSwitch
+          key={JSON.stringify([quickSwitchWs.profile.name,quickSwitchCaps?.user,quickSwitchCaps?.workspaceId])}
           profile={quickSwitchWs.profile.name}
           canSQL={quickSwitchCanSQL}
+          canNotebooks={isViewVisible(quickSwitchWs,"notebooks",()=>true)}
+          commands={!enabled("X1") || !quickSwitchCaps || quickSwitchCaps.authError || getConnection(quickSwitchWs.profile.name).status!=="connected" ? [] : [
+            ...(Object.keys(titles) as WorkspaceView[]).filter(v=>isViewVisible(quickSwitchWs,v,(id,opt)=>capabilityHas(quickSwitchCaps,id,opt)))
+              .map(v=>({label:titles[v],kind:"View",run:()=>openWorkspace(quickSwitchWs,v)})),
+            ...quickLinks.projects.map(project=>({kind:"Project",label:project.name+" · "+project.activeStage,run:()=>{
+              setProjectRequest({projectId:project.id});
+              setAppView("projects");
+            }})),
+            ...quickLinks.resources
+              .map(ref=>({label:ref.id,kind:ref.kind,run:()=>openResource(ref)}))
+          ]}
           workspaces={workspaces}
           showHidden={!!explorerPrefs.showHidden}
           onClose={() => setQuickSwitchOpen(false)}

@@ -1,9 +1,14 @@
 package projects
 
 import (
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
+
+//go:embed ci_checks.py
+var ciChecks string
 
 // GenerateGitHubActions renders a GitHub Actions workflow YAML compatible with
 // both GitHub.com and GitHub Enterprise Server, implementing PR validation,
@@ -115,6 +120,19 @@ func GenerateGitHubActions(projectName string, cfg PipelineConfig) string {
 			b.WriteString("          echo '```' >> \"$GITHUB_STEP_SUMMARY\"\n")
 		}
 		b.WriteString("\n")
+		if len(st.RequiredChecks) > 0 {
+			config, _ := json.Marshal(map[string]any{
+				"name": st.Name, "catalog": st.CheckValue("catalog", st.Catalog),
+				"schema": st.CheckValue("schema", st.Schema), "warehouse": st.CheckValue("warehouse_id", st.WarehouseID),
+				"checks": st.RequiredChecks})
+			b.WriteString("      - name: Run required project checks\n        timeout-minutes: 60\n        shell: python\n        env:\n")
+			b.WriteString("          DBX_TEST_WAREHOUSE: ${{ vars.DBX_TEST_WAREHOUSE }}\n          DBX_TEST_CLUSTER: ${{ vars.DBX_TEST_CLUSTER }}\n")
+			fmt.Fprintf(&b, "          DBX_CHECK_STAGE: '%s'\n", strings.ReplaceAll(string(config), "'", "''"))
+			b.WriteString("        run: |\n")
+			for _, line := range strings.Split(ciChecks, "\n") {
+				b.WriteString("          " + line + "\n")
+			}
+		}
 		fmt.Fprintf(&b, "      - name: Deploy bundle (%s)\n", target)
 		fmt.Fprintf(&b, "        run: databricks bundle deploy -t %s --force-lock\n\n", target)
 

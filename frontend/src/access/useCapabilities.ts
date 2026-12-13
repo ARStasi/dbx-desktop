@@ -35,6 +35,16 @@ let records: Record<string, CapabilityRecord> = {};
 const listeners = new Set<() => void>();
 const inFlight = new Map<string, Promise<void>>();
 
+const versions = new Map<string, number>();
+const sessions = new Map<string, number>();
+export function purgeCapabilities(profile: string) {
+  sessions.set(profile, (sessions.get(profile) ?? 0) + 1);
+  versions.set(profile, (versions.get(profile) ?? 0) + 1);
+  records = { ...records };
+  delete records[profile];
+  emit();
+}
+
 function emit() {
   for (const l of listeners) l();
 }
@@ -52,16 +62,20 @@ export function capabilityHas(caps: Capabilities | null | undefined, id: string,
 }
 
 export async function loadCapabilities(profile: string, authEpoch: number, refresh: boolean): Promise<void> {
-  const key = `${profile}:${refresh ? "1" : "0"}:${authEpoch}`;
+  const key = JSON.stringify([profile, refresh, authEpoch, sessions.get(profile)]);
   const existing = inFlight.get(key);
   if (existing) return existing;
 
-  setRecord(profile, { loading: true });
+  const version = (versions.get(profile) ?? 0) + 1;
+  versions.set(profile, version);
+  setRecord(profile, { loading: true, loadedEpoch: authEpoch });
   const p = (async () => {
     try {
       const c = await AccessService.Capabilities(profile, refresh);
+      if (versions.get(profile) !== version) return;
       setRecord(profile, { caps: c, loading: false, error: "", loadedEpoch: authEpoch });
     } catch (e) {
+      if (versions.get(profile) !== version) return;
       setRecord(profile, { loading: false, error: errorText(e), loadedEpoch: authEpoch });
     } finally {
       inFlight.delete(key);
@@ -73,8 +87,8 @@ export async function loadCapabilities(profile: string, authEpoch: number, refre
 
 export function ensureCapabilities(profile: string, authEpoch = 0) {
   const rec = records[profile];
-  if (rec && (rec.loading || (rec.loadedEpoch === authEpoch && rec.caps !== null))) return;
-  loadCapabilities(profile, authEpoch, authEpoch > 0 && rec?.loadedEpoch !== authEpoch).catch(() => {});
+  if (rec && (rec.loadedEpoch === authEpoch && (rec.loading || rec.caps !== null))) return;
+  loadCapabilities(profile, authEpoch, rec?.loadedEpoch !== authEpoch).catch(() => {});
 }
 
 export function useAllCapabilities(): Record<string, CapabilityRecord> {
@@ -94,14 +108,14 @@ export function useAllCapabilities(): Record<string, CapabilityRecord> {
  * Backed by a shared per-workspace store so switching or viewing workspaces
  * side-by-side keeps each workspace's capabilities loaded simultaneously.
  */
-export function useCapabilities(profile: string | undefined, authEpoch: number): CapabilityState {
+export function useCapabilities(profile: string | undefined, authEpoch: number, user?: string): CapabilityState {
   const all = useAllCapabilities();
   const rec = profile ? all[profile] ?? EMPTY_RECORD : EMPTY_RECORD;
 
   useEffect(() => {
     if (!profile) return;
     ensureCapabilities(profile, authEpoch);
-  }, [profile, authEpoch]);
+  }, [profile, authEpoch, user]);
 
   const has = useCallback(
     (id: string, optIn = false) => capabilityHas(rec.caps, id, optIn),

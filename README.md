@@ -4,6 +4,8 @@ A desktop companion for Databricks. `dbx-desktop` is a working codename. The agr
 
 Built with [Wails v3](https://v3.wails.io/): a Go backend using the official Databricks Go SDK, and a React and TypeScript frontend rendered in the OS webview.
 
+See the [desktop PRD implementation and pilot notes](PRD_IMPLEMENTATION.md) for the new workflows, release limitations and verification checklist. [Project checks](PROJECT_CHECKS.md) explains how to configure deployment gates.
+
 ## Download
 
 Get the latest installers from [GitHub Releases](https://github.com/ARStasi/dbx-desktop/releases/latest):

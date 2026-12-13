@@ -32,10 +32,7 @@ const SECTIONS: { id: SectionID; feature: string; label: string; reports: string
 type Params = { days: number; allWorkspaces: boolean; mine: boolean };
 type Report = { loading: boolean; data?: InsightResult; error?: string };
 
-// Results survive switching views and sections, so reopening is instant.
-// System table queries cost warehouse time; Refresh reruns them.
-const cache = new Map<string, InsightResult>();
-const key = (profile: string, p: Params, id: string) => `${profile}|${p.days}|${p.allWorkspaces}|${p.mine}|${id}`;
+const key = (scope: string, p: Params, id: string) => JSON.stringify([scope, p.days, p.allWorkspaces, p.mine, id]);
 
 function readPref(name: string): string {
   try {
@@ -76,7 +73,10 @@ export function InsightsView(props: {
   const latest = useRef<Record<string, string>>({});
 
   const canScope = !!caps?.workspaceId;
-  const effective: Params = { ...params, allWorkspaces: params.allWorkspaces || !canScope };
+  const effective = params;
+  const scoped = canScope || params.allWorkspaces;
+  const scope = JSON.stringify([profile, caps?.user, caps?.workspaceId, caps?.checkedAt, warehouseId]);
+  const currentKey = (id: string) => key(scope, effective, id);
 
   useEffect(() => {
     (async () => {
@@ -94,39 +94,33 @@ export function InsightsView(props: {
   }, [profile]);
 
   const run = useCallback(
-    async (ids: string[], force: boolean) => {
-      if (!warehouseId) return;
+    async (ids: string[]) => {
+      if (!warehouseId || !scoped) return;
+      if (warehouses.find(w => w.id === warehouseId)?.state !== "RUNNING" &&
+          !window.confirm("Running this report may start the warehouse and incur charges. Continue?")) return;
       for (const id of ids) {
-        const k = key(profile, effective, id);
-        latest.current[id] = k;
-        const hit = cache.get(k);
-        if (hit && !force) {
-          setReports((r) => ({ ...r, [id]: { loading: false, data: hit } }));
-          continue;
-        }
+        const k = key(scope, effective, id);
         if (pending.current.has(k)) continue;
         pending.current.add(k);
         const runID = crypto.randomUUID();
         running.current.add(runID);
-        setReports((r) => ({ ...r, [id]: { loading: true, data: r[id]?.data } }));
+        latest.current[id] = runID;
+        setReports((r) => ({ ...r, [k]: { loading: true } }));
         InsightsService.RunInsight(profile, id, warehouseId, effective, runID)
           .then((res) => {
-            if (res.result.status === "SUCCEEDED") cache.set(k, res);
             // Ignore a result for parameters the user has since changed.
-            if (latest.current[id] !== k) return;
-            setReports((r) => ({ ...r, [id]: { loading: false, data: res } }));
+            if (latest.current[id] !== runID) return;
+            setReports((r) => ({ ...r, [k]: { loading: false, data: res } }));
             if (res.accessChanged) reload();
           })
-          .catch((e) => latest.current[id] === k && setReports((r) => ({ ...r, [id]: { loading: false, error: errorText(e) } })))
+          .catch((e) => latest.current[id] === runID && setReports((r) => ({ ...r, [k]: { loading: false, error: errorText(e) } })))
           .finally(() => {
             running.current.delete(runID);
             pending.current.delete(k);
           });
       }
     },
-    // effective is derived from params and canScope.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [profile, warehouseId, params.days, params.allWorkspaces, params.mine, canScope, reload],
+    [profile, warehouseId, warehouses, scope, scoped, effective, reload],
   );
 
   // Stop reports that are no longer wanted when the parameters change or the view closes.
@@ -135,12 +129,11 @@ export function InsightsView(props: {
     return () => {
       set.forEach((id) => InsightsService.CancelInsight(id));
       set.clear();
+      pending.current.clear();
+      latest.current = {};
     };
-  }, [profile, warehouseId, params.days, params.allWorkspaces, params.mine]);
-
-  useEffect(() => {
-    if (props.visible && current) run(current.reports, false);
-  }, [props.visible, current?.id, run]);
+  }, [scope, params]);
+  useEffect(() => { setReports({}); }, [scope, params]);
 
   const choose = (id: SectionID) => {
     setSection(id);
@@ -148,12 +141,12 @@ export function InsightsView(props: {
   };
 
   const openSQL = async (id: string) => {
-    const sql = reports[id]?.data?.sql || (await InsightsService.InsightSQL(profile, id, effective).catch(() => ""));
+    const sql = reports[currentKey(id)]?.data?.sql || (await InsightsService.InsightSQL(profile, id, effective).catch(() => ""));
     if (sql) props.onOpenInSQL(sql);
   };
 
   const exportCSV = async (id: string, name: string) => {
-    const res = reports[id]?.data?.result;
+    const res = reports[currentKey(id)]?.data?.result;
     if (!res) return;
     await SQLService.SaveTextFile(`${name}.csv`, toCSV(res.columns ?? [], res.rows ?? [])).catch(() => undefined);
   };
@@ -166,8 +159,8 @@ export function InsightsView(props: {
     );
   }
 
-  const busy = current.reports.some((id) => reports[id]?.loading);
-  const report = (id: string) => reports[id] ?? { loading: !!warehouseId };
+  const busy = current.reports.some((id) => reports[currentKey(id)]?.loading);
+  const report = (id: string) => reports[currentKey(id)] ?? { loading: false };
   const card = (id: string, title: string, sub: string, body: (rows: Rec[]) => ReactNode, file: string) => (
     <ReportCard
       title={title}
@@ -205,8 +198,7 @@ export function InsightsView(props: {
           className="input select"
           aria-label="Scope"
           value={effective.allWorkspaces ? "all" : "this"}
-          disabled={!canScope}
-          title={canScope ? undefined : "The workspace ID is unknown, so all readable workspaces are shown."}
+          title={canScope ? undefined : "Verify the current workspace or explicitly choose All workspaces."}
           onChange={(e) => setParams((p) => ({ ...p, allWorkspaces: e.target.value === "all" }))}
         >
           <option value="this">This workspace</option>
@@ -231,13 +223,14 @@ export function InsightsView(props: {
             </option>
           ))}
         </select>
-        <button className="btn small" onClick={() => run(current.reports, true)} disabled={busy || !warehouseId}>
-          {busy ? "Running…" : "Refresh"}
+        <button className="btn small" onClick={() => run(current.reports)} disabled={busy || !warehouseId || !scoped}>
+          {busy ? "Running…" : "Run reports"}
         </button>
       </div>
 
       <div className="content insights-body">
         <div className="page wide">
+          {!scoped && <div className="notice">Workspace ID unknown. Verify your access or choose All workspaces to run a broader report.</div>}
           {warehouseError && <div className="notice error">{warehouseError}</div>}
           {limitation && <div className="notice">{limitation}</div>}
           {warehouses.find((w) => w.id === warehouseId && w.state !== "RUNNING") && (
@@ -404,7 +397,7 @@ function ReportCard(props: {
       {failed && !report.loading ? (
         <div className="empty inline-error">{failed}</div>
       ) : !res ? (
-        <div className="empty">{report.loading ? "Running on the warehouse…" : "Choose a warehouse to run this report."}</div>
+        <div className="empty">{report.loading ? "Running on the warehouse…" : "Choose a warehouse, then select Run reports. Warehouse charges apply."}</div>
       ) : rows.length === 0 ? (
         <div className="empty">Nothing in this period.</div>
       ) : (

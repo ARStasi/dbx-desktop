@@ -108,6 +108,8 @@ func Evaluate(f Facts) []Feature {
 		}
 	}
 	out = append(out, vol)
+	out = append(out, Feature{ID: "data", Label: "Data Explorer", Available: vol.Available, Reason: vol.Reason},
+		Feature{ID: "jobs", Label: "Jobs & Pipelines", Available: true, Reason: "Run, log and recovery permissions are checked separately by Databricks."})
 
 	sec := Feature{ID: FeatureSecrets, Label: "Secrets", Available: f.UnityCatalog != No}
 	if f.UnityCatalog == No {

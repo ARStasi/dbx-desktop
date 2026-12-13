@@ -1,0 +1,200 @@
+.data-page {
+  overflow-wrap: anywhere;
+}
+.data-page .card-head {
+  flex-wrap: wrap;
+}
+.data-page select {
+  color: inherit;
+  font: inherit;
+}
+.data-form,
+.data-summary,
+.data-review {
+  display: grid;
+  gap: 12px;
+}
+.data-form .row .input {
+  flex: 1 1 15rem;
+  min-width: 0;
+  background: var(--surface);
+}
+.data-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.data-filters .input.small,
+.data-review .input.small {
+  flex: 1 1 8rem;
+  color: var(--text);
+  background: var(--surface);
+}
+.data-filters details {
+  position: relative;
+}
+.data-page summary,
+.data-page label {
+  cursor: pointer;
+}
+.data-catalogs {
+  position: absolute;
+  z-index: 5;
+  top: 100%;
+  padding: 12px;
+  display: grid;
+  gap: 6px;
+  width: min(20rem, 58vw);
+  max-height: 16rem;
+  overflow-y: auto;
+  box-shadow: 0 6px 20px #0002;
+}
+.data-catalogs .link {
+  justify-self: start;
+}
+.data-page input[type="checkbox"] {
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+.data-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: var(--surface);
+  border: 0;
+  padding: 11px 16px;
+  gap: 8px;
+}
+.data-result + .data-result {
+  border-top: 1px solid var(--border);
+}
+.data-result:hover,
+.data-result:focus-visible {
+  background: var(--surface-2);
+  outline-offset: -2px;
+}
+.data-result small {
+  display: block;
+  color: var(--text-2);
+  margin-top: 3px;
+}
+.data-result span:last-child {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.data-scroll {
+  overflow: auto;
+}
+.data-columns {
+  text-align: left;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.data-columns th,
+.data-columns td {
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  vertical-align: top;
+}
+.data-columns th {
+  font-weight: 600;
+}
+.data-columns thead {
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+.data-columns .match,
+.data-errors {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.data-errors {
+  max-height: 13rem;
+  overflow: auto;
+  padding: 10px 14px;
+  border-radius: 6px;
+}
+.data-review {
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  grid-template-columns: minmax(0, 1fr);
+}
+.data-review pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 14rem;
+  padding: 12px;
+  background: var(--surface);
+}
+.data-sample {
+  display: flex;
+  height: 16rem;
+  min-width: 0;
+}
+.data-import {
+  margin: 0;
+  padding: 16px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  grid-template-columns: minmax(0, 1fr);
+}
+.data-import legend {
+  font-weight: 600;
+}
+.data-import .data-scroll {
+  max-height: 20rem;
+}
+.data-import .data-columns input,
+.data-import .data-columns select {
+  min-width: 8rem;
+}
+.data-evidence .data-scroll,
+.data-graph {
+  max-height: 18rem;
+  overflow: auto;
+}
+.data-evidence .data-review {
+  background: var(--surface);
+}
+.data-evidence .data-review pre {
+  background: var(--bg);
+}
+.data-evidence .data-review .input {
+  min-width: 0;
+}
+.data-evidence .data-review .row {
+  flex-wrap: wrap;
+}
+.data-evidence .data-review p {
+  margin: 0;
+}
+.data-evidence .data-review .row button {
+  white-space: normal;
+}
+.data-graph > div {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1fr minmax(6rem, 0.6fr) 1fr;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.data-graph span {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+}
+.data-graph b {
+  color: var(--text-2);
+  text-align: center;
+}

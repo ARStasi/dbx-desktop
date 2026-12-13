@@ -31,6 +31,8 @@ import { CellEditor, type CellEditorHandle } from "./CellEditor";
 import { CellOutput, type CellRunState } from "./CellOutput";
 import { languageOf, planCell } from "./command";
 import { HEADER, newCell, notebookToScript, parseNotebook, serializeNotebook, type Cell } from "./format";
+import { enabled } from "../shared/features";
+import { Outline } from "./NotebookOutline";
 import { Markdown } from "./Markdown";
 import { ScriptEditor, type ScriptEditorHandle } from "./ScriptEditor";
 
@@ -79,9 +81,10 @@ function scriptRunKey(path: string): string {
   return `script:${path}`;
 }
 
-type Side = "catalog" | "secrets" | "scratch" | "workspace" | "history";
+type Side = "outline" | "catalog" | "secrets" | "scratch" | "workspace" | "history";
 
 const SIDE_LABELS: Record<Side, string> = {
+  outline: "Outline",
   catalog: "Catalog",
   secrets: "Secrets",
   scratch: "Scratch",
@@ -181,6 +184,7 @@ export function NotebookView(props: {
   includeVolumes?: boolean;
   includeSecrets?: boolean;
   openRequest?: Completion | null;
+  sourceRequest?: { id: string; path: string } | null;
   onOpenVolume?: (path: string) => void;
   onGraduateFile?: (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => void;
 }) {
@@ -782,6 +786,14 @@ export function NotebookView(props: {
       setNotice(errorText(e));
     }
   };
+
+  const lastSourceRequest = useRef("");
+  useEffect(() => {
+    const source = props.sourceRequest;
+    if (!loaded || !props.visible || !source || lastSourceRequest.current === source.id) return;
+    lastSourceRequest.current = source.id;
+    void openRemote(source.path);
+  }, [loaded, props.visible, props.sourceRequest]);
 
   const setRemote = (path: string, remote: RemoteFile) =>
     setTabs((ts) => ts.map((t) => (t.path === path ? { ...t, remote } : t)));
@@ -1462,7 +1474,7 @@ export function NotebookView(props: {
   };
 
   const showSecrets = props.includeSecrets !== false;
-  const visibleSides = (Object.keys(SIDE_LABELS) as Side[]).filter((s) => s !== "secrets" || showSecrets);
+  const visibleSides = (Object.keys(SIDE_LABELS) as Side[]).filter((s) => (s !== "secrets" || showSecrets) && (s !== "outline" || enabled("D4")));
 
   return (
     <div
@@ -1497,6 +1509,16 @@ export function NotebookView(props: {
           onInsert={insertFromCatalog}
           onOpenVolume={props.onOpenVolume}
         />
+        {side === "outline" && enabled("D4") && (activeTab ? <Outline
+          key={JSON.stringify([activeTab.path, sessionCluster, activeTab.cells.map(c=>runs[c.id]?.runId),scriptRun?.runId])}
+          profile={profile} path={activeTab.path} session={sessionCluster} runs={runs}
+          cells={activeTab.format === "notebook" ? activeTab.cells : [{id:scriptRunKey(activeTab.path),title:activeTab.name,source:activeTab.scriptContent}]}
+          onSelect={id=>{
+            const cell=document.getElementById("outline-"+id);
+            cell?.scrollIntoView({block:"center"});
+            cell?.focus({preventScroll:true});
+            if(editors.current.has(id)) focusCell(id,"start");
+          }}/> : <div className="empty">Open a notebook to see its outline.</div>)}
         {side === "secrets" && showSecrets && (
           <NotebookSecretsPanel
             profile={profile}
@@ -1961,7 +1983,7 @@ export function NotebookView(props: {
                 const isFocused = focused[activeTab.path] === cell.id;
                 const path = activeTab.path;
                 return (
-                  <div key={cell.id}>
+                  <div key={cell.id} id={"outline-"+cell.id} tabIndex={-1}>
                     <div className={`nb-cell${isFocused ? " focused" : ""}`} data-lang={lang}>
                       <div className="nb-cell-bar">
                         <span className="nb-cell-lang">
@@ -2048,6 +2070,7 @@ export function NotebookView(props: {
                         </div>
                       ) : (
                         <CellEditor
+                          completion={{ workspace: ws, authEpoch: props.authEpoch }}
                           ref={(h) => {
                             if (h) {
                               editors.current.set(cell.id, h);

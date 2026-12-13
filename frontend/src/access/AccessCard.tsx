@@ -1,4 +1,7 @@
 import { useState } from "react";
+import type { Workspace } from "../../bindings/dbx-desktop";
+import { enabled } from "../shared/features";
+import { effectiveSecurity } from "../workspaces/model";
 import { relativeTime } from "../lib";
 import type { CapabilityState } from "./useCapabilities";
 
@@ -8,7 +11,7 @@ const levelText: Record<string, string> = { yes: "Readable", no: "No access", un
  * Summarizes what the user can do in this workspace and why anything is
  * hidden, so a missing tab is never a mystery.
  */
-export function AccessCard(props: { state: CapabilityState }) {
+export function AccessCard(props: { state: CapabilityState; workspace: Workspace }) {
   const { caps, loading, error, recheck } = props.state;
   const [details, setDetails] = useState(false);
 
@@ -22,9 +25,29 @@ export function AccessCard(props: { state: CapabilityState }) {
       </section>
     );
   }
-  if (caps.authError) return null;
+  if (caps.authError)
+    return (
+      <section className="card card-body">
+        <h2>Your access</h2>
+        <p>Access unknown. {caps.authError}</p>
+        <button className="btn small" onClick={recheck} disabled={loading}>
+          Retry
+        </button>
+      </section>
+    );
 
-  const features = (caps.features ?? []).filter((f) => f.id !== "insights");
+  const { meta } = props.workspace;
+  const security = effectiveSecurity(meta);
+  const features = (caps.features ?? [])
+    .filter((f) => f.id !== "insights")
+    .map((f) => {
+      const view = f.id.split(".")[0];
+      if (meta.visibility?.hiddenViews?.includes(view))
+        return { ...f, available: false, reason: "Hidden in workspace settings." };
+      if ((view === "jobs" && !enabled("D1")) || (view === "data" && !enabled("A1")))
+        return { ...f, available: false, reason: "Turned off in Desktop settings." };
+      return f;
+    });
   const hidden = features.filter((f) => !f.available).length;
 
   return (
@@ -33,10 +56,16 @@ export function AccessCard(props: { state: CapabilityState }) {
         <h2 id="access-h">Your access</h2>
         <div className="row">
           {caps.admin && <span className="badge warn">Workspace admin</span>}
-          <span className={hidden ? "badge" : "badge ok"}>
-            {hidden ? `${hidden} hidden` : "Everything available"}
-          </span>
+          <span className={hidden ? "badge" : "badge ok"}>{hidden ? `${hidden} hidden` : "No known restrictions"}</span>
         </div>
+      </div>
+      <div className="card-body">
+        {security.readOnly
+          ? "Read-only workspace. Recovery and imports are blocked."
+          : security.isStrictOrProd
+            ? "Recovery and imports require the profile name and confirmation."
+            : "Recovery and imports require confirmation."}{" "}
+        Access is checked again for each action.
       </div>
       <ul className="list access-list">
         {features.map((f) => (

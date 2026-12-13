@@ -99,6 +99,7 @@ type CellRun struct {
 // NotebookService backs the notebook view: notebook files, clusters, running
 // cells on all-purpose clusters or serverless compute, and workspace notebooks.
 type NotebookService struct {
+	ws         *WorkspaceService
 	pool       *clientPool
 	store      *settings.Store
 	meta       *queries.MetaStore
@@ -139,6 +140,7 @@ func NewNotebookService(ws *WorkspaceService) (*NotebookService, error) {
 	envLock := make(chan struct{}, 1)
 	envLock <- struct{}{}
 	return &NotebookService{
+		ws:         ws,
 		pool:       ws.pool,
 		store:      ws.store,
 		meta:       queries.NewMetaStore(filepath.Join(baseDir, "scratchmeta")),

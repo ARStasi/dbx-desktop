@@ -18,6 +18,8 @@ import (
 // directly, not through the SDK's all-in-one WorkspaceClient, keeps every
 // unused Databricks service out of the binary.
 type apiClients struct {
+	checks            identityReads
+	connectedUser     string // guarded by clientPool.mu
 	api               *client.DatabricksClient
 	me                *iam.CurrentUserAPI
 	users             *iam.UsersV2API

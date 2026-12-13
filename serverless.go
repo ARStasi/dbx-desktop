@@ -148,7 +148,7 @@ func (s *NotebookService) runServerless(profile, notebookPath, code, runID strin
 	if s.kernels.Active(key) {
 		s.emitProgress(runID, "Running on Serverless", false)
 	}
-	out, info, err := s.kernels.Run(ctx, key, profile, start, code)
+	out, info, err := s.kernels.Run(ctx, key, s.kernelIdentity(profile), start, code)
 	if err != nil {
 		if ctx.Err() != nil {
 			res := cancelledOutput()
@@ -161,4 +161,28 @@ func (s *NotebookService) runServerless(profile, notebookPath, code, runID strin
 	}
 	s.recordHistory(profile, ServerlessID, "Serverless", notebookPath, "python", code, out)
 	return CellRun{Output: out, Started: info.Started, Lost: info.Lost}
+}
+
+func (s *NotebookService) kernelIdentity(profile string) string {
+	s.pool.mu.Lock()
+	defer s.pool.mu.Unlock()
+	if c := s.pool.clients[profile]; c != nil && c.connectedUser != "" {
+		return profile + "\x00" + c.api.Config.Host + "\x00" + c.connectedUser
+	}
+	return profile
+}
+
+func (s *NotebookService) InspectSession(ctx context.Context, profile, user, workspaceID, path string) ([]pykernel.Variable, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	c, err := s.ws.verifiedClient(ctx, profile, user, workspaceID, "notebooks")
+	if err != nil {
+		return nil, err
+	}
+	spec := profile + "\x00" + c.api.Config.Host + "\x00" + user
+	vars, err := s.kernels.Inspect(ctx, sessionKey(profile, path), spec)
+	if s.pool.connected(profile, user) != c {
+		return nil, errors.New("workspace disconnected")
+	}
+	return vars, err
 }

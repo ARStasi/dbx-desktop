@@ -1943,3 +1943,22 @@ dialog:has(.ws-config-form) {
   flex-direction: column;
   gap: 1px;
 }
+
+.ws-pane { container-type: inline-size; }
+.ws-pane .views { overflow-x: auto; min-width: 0; flex: 0 1 auto; }
+.ws-pane .views button { white-space: nowrap; flex: none; padding-inline: 8px; }
+.ws-pane .ws-identity-left { min-width: 112px; }
+@container (max-width: 960px) {
+  .ws-pane .identity { flex-wrap: wrap; gap: 5px; }
+  .ws-pane .views { order: 3; flex: 1 0 100%; max-width: 100%; }
+}
+.resource-back { padding: 6px 14px; border-bottom: 1px solid var(--border); }
+
+.notebook .side-tabs { overflow-x:auto; flex-shrink:0; }
+.nb-outline { padding:10px; }
+.nb-outline-entry { background:none; color:var(--text); border:0; border-bottom:1px solid var(--border); display:block; text-align:left; width:100%; padding:8px 4px; overflow-wrap:anywhere; }
+button.nb-outline-entry:hover { cursor:pointer; background:var(--surface-2); }
+.home-prefs { display:grid; gap:8px; margin-bottom:14px; }
+.home-prefs .row { flex-wrap:wrap; }
+.home-prefs .input { width:auto; padding:4px 8px; font-size:13px; }
+.home-prefs .row:empty { display:none; }
