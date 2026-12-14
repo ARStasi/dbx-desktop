@@ -17,6 +17,7 @@ import (
 	"github.com/databricks/databricks-sdk-go/config"
 	"github.com/databricks/databricks-sdk-go/service/catalog"
 	"github.com/databricks/databricks-sdk-go/service/files"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"dbx-desktop/internal/settings"
 )
@@ -350,5 +351,38 @@ func TestVolumeServiceFileSystemWorkflow(t *testing.T) {
 	}
 	if fake.dirs[sub] {
 		t.Fatal("incoming folder should be deleted")
+	}
+}
+
+func TestVolumeDropFromTarget(t *testing.T) {
+	files := []string{"/tmp/a.csv", "/tmp/b"}
+
+	if _, ok := volumeDropFromTarget(nil, &application.DropTargetDetails{
+		Attributes: map[string]string{"data-drop-view": "volumes"},
+	}); ok {
+		t.Fatal("expected empty file list to be ignored")
+	}
+	if _, ok := volumeDropFromTarget(files, nil); ok {
+		t.Fatal("expected nil drop target details to fall back")
+	}
+	if _, ok := volumeDropFromTarget(files, &application.DropTargetDetails{
+		Attributes: map[string]string{"data-file-drop-target": ""},
+	}); ok {
+		t.Fatal("expected non-volume target (e.g. SQL/Notebook) to fall back to files-dropped")
+	}
+
+	drop, ok := volumeDropFromTarget(files, &application.DropTargetDetails{
+		Attributes: map[string]string{
+			"data-file-drop-target": "",
+			"data-drop-view":        "volumes",
+			"data-drop-profile":     "prod",
+			"data-drop-dest":        "/Volumes/main/raw/landing/sub",
+		},
+	})
+	if !ok {
+		t.Fatal("expected volume drop target to match")
+	}
+	if drop.Profile != "prod" || drop.DestDir != "/Volumes/main/raw/landing/sub" || len(drop.Files) != 2 {
+		t.Fatalf("unexpected drop payload: %+v", drop)
 	}
 }

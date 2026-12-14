@@ -5,6 +5,7 @@ import { errorText } from "../lib";
 import { matches, shownCatalogs } from "../sql/catalogs";
 import { filterCatalogsByVisibility } from "../workspaces/model";
 import { VolIcon } from "./Icons";
+import { volumeDropAttrs } from "./drop";
 import { bookmarkDisplay, parseVolumePath } from "./paths";
 
 type Load<T> = { state: "idle" | "loading" | "ready" | "error"; items: T[]; error: string };
@@ -175,7 +176,10 @@ export function VolumeSidebar(props: {
               const isActive = currentPath === item.path;
               return (
                 <li key={item.path}>
-                  <div className={isActive ? "vol-pin active" : "vol-pin"}>
+                  <div
+                    className={isActive ? "vol-pin active" : "vol-pin"}
+                    {...volumeDropAttrs(profile, item.path, "sidebar")}
+                  >
                     <button
                       type="button"
                       className="vol-pin-btn"
@@ -341,6 +345,7 @@ export function VolumeSidebar(props: {
                                             <div
                                               className={isCurrent ? "tree-row vol-tree-active" : "tree-row"}
                                               style={{ ["--depth" as string]: 2, ["--actions" as string]: 1 }}
+                                              {...volumeDropAttrs(profile, v.rootPath, "sidebar")}
                                             >
                                               <button
                                                 type="button"

@@ -30,6 +30,7 @@ import { PreviewPane } from "./PreviewPane";
 import { TransferBar } from "./TransferBar";
 import { MoveCopyDialog, NewFolderDialog, RenameDialog, UploadConflictDialog } from "./VolumeDialogs";
 import { VolumeSidebar } from "./VolumeSidebar";
+import { parseVolumeDropEvent, readActiveDropHover, volumeDropAttrs, type VolumeDropHover } from "./drop";
 
 const isMac = navigator.userAgent.includes("Mac");
 
@@ -111,10 +112,12 @@ export function VolumesView(props: {
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [transfers, setTransfers] = useState<TransferProgress[]>([]);
-  const [osDragOver, setOsDragOver] = useState(false);
+  const [nativeDropHover, setNativeDropHover] = useState<VolumeDropHover | null>(null);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
-  const dragDepthRef = useRef(0);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const modalRef = useRef<ModalState>(null);
+  modalRef.current = modal;
   const internalDragRef = useRef<VolumeItemRef[] | null>(null);
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
@@ -355,7 +358,9 @@ export function VolumesView(props: {
           const parts: string[] = [];
           if (res.filesDone > 0) parts.push(`Uploaded ${res.filesDone} ${res.filesDone === 1 ? "file" : "files"}`);
           if (res.skipped > 0) parts.push(`skipped ${res.skipped} existing`);
-          if (parts.length) flashNotice(parts.join(", ") + ".");
+          const destSuffix = destDir !== currentPathRef.current ? ` to ${destDir}` : "";
+          if (parts.length) flashNotice(`${parts.join(", ")}${destSuffix}.`);
+          else flashNotice(`Upload complete${destSuffix}.`);
         }
       } catch (e) {
         flashNotice(errorText(e), true);
@@ -415,20 +420,64 @@ export function VolumesView(props: {
     }
   };
 
-  // Native OS file/folder drops via Wails window event.
+  // Native OS file/folder drops via Wails window event (with target metadata).
   useEffect(() => {
     if (!props.visible) return;
-    const off = Events.On("files-dropped", (ev: { data: unknown }) => {
-      setOsDragOver(false);
-      dragDepthRef.current = 0;
-      const paths = Array.isArray(ev.data) ? (ev.data as string[]).filter((p) => typeof p === "string" && p) : [];
-      if (paths.length === 0) return;
-      const targetDir = dropTargetPath || currentPathRef.current;
+    const off = Events.On("volume-files-dropped", (ev: { data: unknown }) => {
+      setNativeDropHover(null);
       setDropTargetPath(null);
-      startUpload(paths, targetDir);
+      if (modalRef.current) return;
+      const parsed = parseVolumeDropEvent(ev.data, profile, currentPathRef.current);
+      if (!parsed) return;
+      startUpload(parsed.files, parsed.destDir);
     });
     return () => off();
-  }, [props.visible, dropTargetPath, startUpload]);
+  }, [props.visible, profile, startUpload]);
+
+  // Track Wails `.file-drop-target-active` class mutations so OS drag-over
+  // feedback works identically across macOS, Linux, and Windows.
+  useEffect(() => {
+    if (!props.visible) {
+      setNativeDropHover(null);
+      return;
+    }
+    const root = layoutRef.current;
+    if (!root) return;
+
+    const syncHover = () => {
+      const next = readActiveDropHover(root);
+      setNativeDropHover((prev) => {
+        if (!prev && !next) return prev;
+        if (prev && next && prev.dest === next.dest && prev.kind === next.kind) return prev;
+        return next;
+      });
+    };
+
+    const clearStale = () => {
+      root.classList.remove("file-drop-target-active");
+      root.querySelectorAll(".file-drop-target-active").forEach((el) => el.classList.remove("file-drop-target-active"));
+      setNativeDropHover(null);
+    };
+
+    const observer = new MutationObserver(syncHover);
+    observer.observe(root, { subtree: true, attributes: true, attributeFilter: ["class"] });
+
+    // Defensive cleanup when an OS drag leaves the window on WebView2 (Windows)
+    // or the window loses focus mid-drag.
+    const onWindowDragLeave = (e: DragEvent) => {
+      if (e.relatedTarget === null) clearStale();
+    };
+    window.addEventListener("dragleave", onWindowDragLeave);
+    window.addEventListener("drop", clearStale);
+    window.addEventListener("blur", clearStale);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("dragleave", onWindowDragLeave);
+      window.removeEventListener("drop", clearStale);
+      window.removeEventListener("blur", clearStale);
+    };
+  }, [props.visible]);
 
   // ---------- Download & Open locally ----------
 
@@ -733,35 +782,13 @@ export function VolumesView(props: {
     return [...set].filter((p) => p !== currentPath);
   }, [currentParsed?.volumeRoot, defaultVolume, bookmarks, currentPath]);
 
-  const handleDragEnter = (e: React.DragEvent) => {
-    if (internalDragRef.current) return;
-    if (!e.dataTransfer.types.includes("Files")) return;
-    dragDepthRef.current += 1;
-    setOsDragOver(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    if (internalDragRef.current) return;
-    if (!e.dataTransfer.types.includes("Files")) return;
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) setOsDragOver(false);
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    if (internalDragRef.current) return;
-    if (e.dataTransfer.types.includes("Files")) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-    }
-  };
-
   const handleDropOnFolder = async (destPath: string, e: React.DragEvent) => {
+    const dragged = internalDragRef.current;
+    if (!dragged || dragged.length === 0) return;
     e.preventDefault();
     e.stopPropagation();
     setDropTargetPath(null);
-    const dragged = internalDragRef.current;
     internalDragRef.current = null;
-    if (!dragged || dragged.length === 0) return;
     try {
       await transferRemote(dragged, destPath, true, false);
     } catch (err) {
@@ -770,13 +797,13 @@ export function VolumesView(props: {
   };
 
   const selectedBytes = selectedEntries.reduce((sum, x) => sum + (x.isDir ? 0 : x.size), 0);
+  const activeDrop = modal ? null : nativeDropHover;
 
   return (
     <div
+      ref={layoutRef}
       className={previewOpen ? "vol-layout with-preview" : "vol-layout"}
-      onDragEnter={handleDragEnter}
-      onDragLeave={handleDragLeave}
-      onDragOver={handleDragOver}
+      {...volumeDropAttrs(profile, currentPath, "current")}
     >
       <VolumeSidebar
         profile={profile}
@@ -887,6 +914,7 @@ export function VolumesView(props: {
                         ]
                           .filter(Boolean)
                           .join(" ")}
+                        {...volumeDropAttrs(profile, c.path, "crumb")}
                         onClick={(e) => {
                           e.stopPropagation();
                           navigate(c.path);
@@ -1047,20 +1075,20 @@ export function VolumesView(props: {
 
         {/* File list body */}
         <div
-          ref={listWrapRef}
-          className="vol-list-wrap"
-          onClick={() => setSelectedPaths(new Set())}
-          onContextMenu={(e) => currentPath && openContextMenu(e, null)}
+          className={[
+            "vol-list-stage",
+            activeDrop && activeDrop.kind === "current" && (activeDrop.dest || isReadOnly) ? "drop-active" : "",
+            activeDrop && isReadOnly ? "drop-readonly" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
         >
-          {osDragOver && currentPath && (
-            <div className="vol-drop-overlay" aria-hidden="true">
-              <div className="vol-drop-card">
-                <VolIcon kind="upload" size={28} />
-                <strong>Drop files or folders to upload</strong>
-                <span className="mono muted">{currentPath}</span>
-              </div>
-            </div>
-          )}
+          <div
+            ref={listWrapRef}
+            className="vol-list-wrap"
+            onClick={() => setSelectedPaths(new Set())}
+            onContextMenu={(e) => currentPath && openContextMenu(e, null)}
+          >
 
           {!ready ? (
             <div className="vol-empty">
@@ -1160,6 +1188,7 @@ export function VolumesView(props: {
                         .join(" ")}
                       aria-selected={selected}
                       draggable
+                      {...(entry.isDir ? volumeDropAttrs(profile, entry.path, "folder") : {})}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRowClick(entry, e);
@@ -1182,16 +1211,11 @@ export function VolumesView(props: {
                         setDropTargetPath(null);
                       }}
                       onDragOver={(e) => {
-                        if (!entry.isDir) return;
-                        if (internalDragRef.current) {
-                          if (internalDragRef.current.some((x) => x.path === entry.path)) return;
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setDropTargetPath(entry.path);
-                        } else if (e.dataTransfer.types.includes("Files")) {
-                          e.preventDefault();
-                          setDropTargetPath(entry.path);
-                        }
+                        if (!entry.isDir || !internalDragRef.current) return;
+                        if (internalDragRef.current.some((x) => x.path === entry.path)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDropTargetPath(entry.path);
                       }}
                       onDragLeave={() => {
                         if (dropTargetPath === entry.path) setDropTargetPath(null);
@@ -1227,6 +1251,25 @@ export function VolumesView(props: {
                 })}
               </tbody>
             </table>
+          )}
+          </div>
+
+          {activeDrop && (
+            <div className={isReadOnly ? "vol-drop-pill readonly" : "vol-drop-pill"} aria-hidden="true">
+              <VolIcon kind="upload" size={16} />
+              <div className="vol-drop-pill-text">
+                <strong>
+                  {isReadOnly
+                    ? "Read-only workspace — uploads are disabled"
+                    : activeDrop.dest
+                      ? activeDrop.kind === "current"
+                        ? "Drop files or folders to upload"
+                        : "Drop to upload into folder"
+                      : "Open a volume first, or drop onto a volume in the sidebar"}
+                </strong>
+                {!isReadOnly && activeDrop.dest && <span className="mono">{activeDrop.dest}</span>}
+              </div>
+            </div>
           )}
         </div>
 

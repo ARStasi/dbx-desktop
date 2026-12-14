@@ -22,6 +22,7 @@ declare module "@wailsio/runtime" {
             "completion-open": main$0.Completion;
             "files-dropped": string[] | null;
             "genie-event": geniecli$0.StreamEvent;
+            "volume-files-dropped": main$0.VolumeFileDrop;
             "volume-transfer": main$0.TransferProgress;
         }
     }

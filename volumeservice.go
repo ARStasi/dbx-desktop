@@ -72,6 +72,28 @@ type LocalUploadPlan struct {
 	Conflicts   []string `json:"conflicts"`
 }
 
+// VolumeFileDrop is emitted on the "volume-files-dropped" event when local
+// files or folders are dropped onto a Volumes drop target.
+type VolumeFileDrop struct {
+	Files   []string `json:"files"`
+	Profile string   `json:"profile"`
+	DestDir string   `json:"destDir"`
+}
+
+func volumeDropFromTarget(files []string, details *application.DropTargetDetails) (VolumeFileDrop, bool) {
+	if len(files) == 0 || details == nil || details.Attributes == nil {
+		return VolumeFileDrop{}, false
+	}
+	if details.Attributes["data-drop-view"] != "volumes" {
+		return VolumeFileDrop{}, false
+	}
+	return VolumeFileDrop{
+		Files:   files,
+		Profile: details.Attributes["data-drop-profile"],
+		DestDir: details.Attributes["data-drop-dest"],
+	}, true
+}
+
 // TransferProgress is emitted on the "volume-transfer" event while uploads,
 // downloads, moves, copies, or recursive deletes run.
 type TransferProgress struct {

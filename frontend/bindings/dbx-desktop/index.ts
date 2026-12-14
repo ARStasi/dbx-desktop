@@ -105,6 +105,7 @@ export type {
     UpdateEvidence,
     UpdateSecretInput,
     VolumeEntry,
+    VolumeFileDrop,
     VolumeItemRef,
     VolumeState,
     VolumeSummary,

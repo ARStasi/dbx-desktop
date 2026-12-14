@@ -1039,6 +1039,16 @@ export interface VolumeEntry {
 }
 
 /**
+ * VolumeFileDrop is emitted on the "volume-files-dropped" event when local
+ * files or folders are dropped onto a Volumes drop target.
+ */
+export interface VolumeFileDrop {
+    "files": string[] | null;
+    "profile": string;
+    "destDir": string;
+}
+
+/**
  * VolumeItemRef identifies a file or folder in a volume for batch actions.
  */
 export interface VolumeItemRef {

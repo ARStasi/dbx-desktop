@@ -19,6 +19,7 @@ var assets embed.FS
 func init() {
 	// Sent to the frontend with the paths of files dropped onto the window.
 	application.RegisterEvent[[]string]("files-dropped")
+	application.RegisterEvent[VolumeFileDrop]("volume-files-dropped")
 	application.RegisterEvent[Completion]("completion-open")
 	application.RegisterEvent[TransferProgress]("volume-transfer")
 	application.RegisterEvent[geniecli.StreamEvent]("genie-event")
@@ -97,9 +98,15 @@ func main() {
 	// The webview cannot see the real paths of dropped files, so the window
 	// reports them and the frontend decides what to do with them.
 	window.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
-		if files := e.Context().DroppedFiles(); len(files) > 0 {
-			app.Event.Emit("files-dropped", files)
+		files := e.Context().DroppedFiles()
+		if len(files) == 0 {
+			return
 		}
+		if drop, ok := volumeDropFromTarget(files, e.Context().DropTargetDetails()); ok {
+			app.Event.Emit("volume-files-dropped", drop)
+			return
+		}
+		app.Event.Emit("files-dropped", files)
 	})
 
 	if err := app.Run(); err != nil {

@@ -29,6 +29,11 @@ export const FilesDropped = "files-dropped";
 export const GenieEvent = "genie-event";
 
 /**
+ * Name of the custom event "volume-files-dropped".
+ */
+export const VolumeFilesDropped = "volume-files-dropped";
+
+/**
  * Name of the custom event "volume-transfer".
  */
 export const VolumeTransfer = "volume-transfer";
