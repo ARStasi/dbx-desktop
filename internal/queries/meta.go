@@ -25,20 +25,44 @@ type metaDoc struct {
 	Files map[string]FileMeta `json:"files"`
 }
 
+type metaCacheEntry struct {
+	info     os.FileInfo
+	notExist bool
+	doc      metaDoc
+}
+
 // MetaStore persists per-profile scratchpad tags next to app settings.
 // A single MetaStore can be safely shared across services.
 type MetaStore struct {
-	dir string
-	mu  sync.Mutex
+	dir   string
+	mu    sync.Mutex
+	cache map[string]metaCacheEntry
 }
 
 // NewMetaStore returns a MetaStore rooted at dir.
 func NewMetaStore(dir string) *MetaStore {
-	return &MetaStore{dir: dir}
+	return &MetaStore{dir: dir, cache: map[string]metaCacheEntry{}}
 }
 
 func (m *MetaStore) filePath(profile string) string {
 	return filepath.Join(m.dir, safeName(profile)+".json")
+}
+
+func cloneMetaDoc(src metaDoc) metaDoc {
+	out := metaDoc{Files: make(map[string]FileMeta, len(src.Files))}
+	for k, v := range src.Files {
+		var tags []string
+		if len(v.Tags) > 0 {
+			tags = make([]string, len(v.Tags))
+			copy(tags, v.Tags)
+		}
+		out.Files[k] = FileMeta{Tags: tags}
+	}
+	return out
+}
+
+func sameFileInfo(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
 }
 
 func (m *MetaStore) read(profile string) (metaDoc, error) {
@@ -46,7 +70,24 @@ func (m *MetaStore) read(profile string) (metaDoc, error) {
 	if m == nil || m.dir == "" {
 		return doc, nil
 	}
-	b, err := os.ReadFile(m.filePath(profile))
+	p := m.filePath(profile)
+	info, statErr := os.Stat(p)
+	if m.cache != nil {
+		if ent, ok := m.cache[p]; ok {
+			if (statErr == nil && !ent.notExist && sameFileInfo(info, ent.info)) ||
+				(errors.Is(statErr, os.ErrNotExist) && ent.notExist) {
+				return cloneMetaDoc(ent.doc), nil
+			}
+		}
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		if m.cache == nil {
+			m.cache = map[string]metaCacheEntry{}
+		}
+		m.cache[p] = metaCacheEntry{notExist: true, doc: cloneMetaDoc(doc)}
+		return doc, nil
+	}
+	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return doc, nil
 	}
@@ -58,6 +99,12 @@ func (m *MetaStore) read(profile string) (metaDoc, error) {
 	}
 	if doc.Files == nil {
 		doc.Files = map[string]FileMeta{}
+	}
+	if statErr == nil {
+		if m.cache == nil {
+			m.cache = map[string]metaCacheEntry{}
+		}
+		m.cache[p] = metaCacheEntry{info: info, doc: cloneMetaDoc(doc)}
 	}
 	return doc, nil
 }
@@ -78,7 +125,19 @@ func (m *MetaStore) write(profile string, doc metaDoc) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if err := os.Rename(tmp, p); err != nil {
+		delete(m.cache, p)
+		return err
+	}
+	if info, err := os.Stat(p); err == nil {
+		if m.cache == nil {
+			m.cache = map[string]metaCacheEntry{}
+		}
+		m.cache[p] = metaCacheEntry{info: info, doc: cloneMetaDoc(doc)}
+	} else {
+		delete(m.cache, p)
+	}
+	return nil
 }
 
 // NormalizeTags cleans, deduplicates, and sorts a slice of tags.

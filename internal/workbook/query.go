@@ -27,10 +27,12 @@ var marker = regexp.MustCompile(`:[a-zA-Z_][a-zA-Z0-9_]*`)
 var forbidden = regexp.MustCompile(`(?i)\b(insert|update|delete|merge|drop|alter|create|use|grant|revoke|copy|set|call|truncate|execute|put|remove|replace|optimize|vacuum|refresh|cache|uncache|assert_true|raise_error|secret|http_request|ai_query)\b`)
 var unsupported = regexp.MustCompile(`(?i)(?:\b(?:from|join|as|table|into)\s*|\.\s*):[\w]+|:[\w]+\s*\.`)
 var identifier = regexp.MustCompile(`(?i)\bidentifier\s*\(\s*(:[a-z_][a-z0-9_]*)\s*\)`)
+var selectLeading = regexp.MustCompile(`(?i)^select\b`)
+var bareIdentifier = regexp.MustCompile(`(?i)\bidentifier\s*\(`)
 
 func Validate(statement string, inputs []Input) ([]sqlexec.Parameter, error) {
 	sql := strings.TrimSpace(statement)
-	if !regexp.MustCompile(`(?i)^select\b`).MatchString(sql) || strings.ContainsAny(sql, ";?\\\x00") || strings.Contains(sql, "/*") || strings.Contains(sql, "--") || strings.Contains(sql, "::") || strings.Contains(sql, "$$") {
+	if !selectLeading.MatchString(sql) || strings.ContainsAny(sql, ";?\\\x00") || strings.Contains(sql, "/*") || strings.Contains(sql, "--") || strings.Contains(sql, "::") || strings.Contains(sql, "$$") {
 		return nil, errors.New("workbooks require one SELECT without comments, escapes or a semicolon")
 	}
 	// Blank literals and quoted identifiers before classifying parameter positions.
@@ -67,7 +69,7 @@ func Validate(statement string, inputs []Input) ([]sqlexec.Parameter, error) {
 			return nil, errors.New("IDENTIFIER needs an approved choice parameter")
 		}
 	}
-	if regexp.MustCompile(`(?i)\bidentifier\s*\(`).MatchString(identifier.ReplaceAllString(code, "")) {
+	if bareIdentifier.MatchString(identifier.ReplaceAllString(code, "")) {
 		return nil, errors.New("only IDENTIFIER(:choice) is supported")
 	}
 	out := []sqlexec.Parameter{}

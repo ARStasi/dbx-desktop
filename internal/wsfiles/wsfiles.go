@@ -51,6 +51,12 @@ type Mirror struct {
 	// no extension and whose local copies are .py source files.
 	notebooks bool
 	mu        sync.Mutex
+
+	cacheValid    bool
+	cacheNotExist bool
+	cacheInfo     os.FileInfo
+	cached        index
+	byLocal       map[string]string
 }
 
 // New returns the mirror of .sql files rooted at root. Nothing is created
@@ -244,9 +250,51 @@ func safeSegment(s string) string {
 
 func (m *Mirror) indexPath() string { return filepath.Join(m.root, "index.json") }
 
+func cloneIndex(ix index) index {
+	out := index{
+		LastFolder: ix.LastFolder,
+		Files:      make(map[string]Link, len(ix.Files)),
+	}
+	for k, v := range ix.Files {
+		out.Files[k] = v
+	}
+	return out
+}
+
+func (m *Mirror) buildReverseIndex(ix index) map[string]string {
+	rev := make(map[string]string, len(ix.Files))
+	for _, l := range ix.Files {
+		if p, err := m.LocalPathKind(l.RemotePath, l.Kind); err == nil {
+			rev[filepath.Clean(p)] = l.RemotePath
+		}
+	}
+	return rev
+}
+
+func sameMirrorStat(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
+}
+
 func (m *Mirror) read() (index, error) {
+	p := m.indexPath()
+	info, statErr := os.Stat(p)
+	if statErr == nil && m.cacheValid && !m.cacheNotExist && sameMirrorStat(info, m.cacheInfo) {
+		return cloneIndex(m.cached), nil
+	}
+	if errors.Is(statErr, os.ErrNotExist) && m.cacheValid && m.cacheNotExist {
+		return cloneIndex(m.cached), nil
+	}
+
 	ix := index{Files: map[string]Link{}}
-	b, err := os.ReadFile(m.indexPath())
+	if errors.Is(statErr, os.ErrNotExist) {
+		m.cached = cloneIndex(ix)
+		m.byLocal = map[string]string{}
+		m.cacheValid = true
+		m.cacheNotExist = true
+		m.cacheInfo = nil
+		return ix, nil
+	}
+	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return ix, nil
 	}
@@ -259,6 +307,13 @@ func (m *Mirror) read() (index, error) {
 	}
 	if ix.Files == nil {
 		ix.Files = map[string]Link{}
+	}
+	if statErr == nil {
+		m.cached = cloneIndex(ix)
+		m.byLocal = m.buildReverseIndex(ix)
+		m.cacheValid = true
+		m.cacheNotExist = false
+		m.cacheInfo = info
 	}
 	return ix, nil
 }
@@ -282,11 +337,25 @@ func (m *Mirror) write(ix index) error {
 	if err != nil {
 		return err
 	}
-	tmp := m.indexPath() + ".tmp"
+	p := m.indexPath()
+	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, m.indexPath())
+	if err := os.Rename(tmp, p); err != nil {
+		m.cacheValid = false
+		return err
+	}
+	if info, err := os.Stat(p); err == nil {
+		m.cached = cloneIndex(ix)
+		m.byLocal = m.buildReverseIndex(ix)
+		m.cacheValid = true
+		m.cacheNotExist = false
+		m.cacheInfo = info
+	} else {
+		m.cacheValid = false
+	}
+	return nil
 }
 
 // Get returns the link for a workspace path.
@@ -301,13 +370,22 @@ func (m *Mirror) Get(remotePath string) (Link, bool, error) {
 	return l, ok, nil
 }
 
-// Lookup finds the link whose local copy is at localPath.
+// Lookup finds the link whose local copy is at localPath in O(1) time.
 func (m *Mirror) Lookup(localPath string) (Link, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ix, err := m.read()
 	if err != nil {
 		return Link{}, false, err
+	}
+	clean := filepath.Clean(localPath)
+	if m.cacheValid && m.byLocal != nil {
+		if remotePath, ok := m.byLocal[clean]; ok {
+			if l, ok := ix.Files[remotePath]; ok {
+				return l, true, nil
+			}
+		}
+		return Link{}, false, nil
 	}
 	for _, l := range ix.Files {
 		if p, err := m.LocalPathKind(l.RemotePath, l.Kind); err == nil && samePath(p, localPath) {

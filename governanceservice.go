@@ -17,6 +17,7 @@ import (
 	"github.com/databricks/databricks-sdk-go/service/catalog"
 	"github.com/databricks/databricks-sdk-go/service/iam"
 	"github.com/databricks/databricks-sdk-go/service/jobs"
+	"github.com/databricks/databricks-sdk-go/service/sql"
 )
 
 func (s *WorkspaceService) VisibleGrants(ctx context.Context, id discovery.Identity, l discovery.Location) (discovery.GrantReport, error) {
@@ -34,21 +35,32 @@ func (s *WorkspaceService) VisibleGrants(ctx context.Context, id discovery.Ident
 		scope := &report.Scopes[i]
 		wg.Go(func() {
 			defer func() { scope.FetchedAt = time.Now().UnixMilli() }()
+			var ownerWg sync.WaitGroup
+			var owner string
 			switch scope.Kind {
 			case "catalog":
-				if object, err := c.catalogs.GetByName(ctx, scope.Name); err == nil && object.Name == scope.Name {
-					scope.Owner = object.Owner
-				}
+				ownerWg.Add(1)
+				go func(name string) {
+					defer ownerWg.Done()
+					if object, err := c.catalogs.GetByName(ctx, name); err == nil && object.Name == name {
+						owner = object.Owner
+					}
+				}(scope.Name)
 			case "schema":
-				if object, err := c.schemas.GetByFullName(ctx, scope.Name); err == nil && object.FullName == scope.Name {
-					scope.Owner = object.Owner
-				}
+				ownerWg.Add(1)
+				go func(name string) {
+					defer ownerWg.Done()
+					if object, err := c.schemas.GetByFullName(ctx, name); err == nil && object.FullName == name {
+						owner = object.Owner
+					}
+				}(scope.Name)
 			}
 			token := ""
+			complete := false
 			for page := 0; page < 8; page++ {
 				r, e := c.grants.GetEffective(ctx, catalog.GetEffectiveRequest{SecurableType: scope.Kind, FullName: scope.Name, MaxResults: 200, PageToken: token})
 				if e != nil {
-					return
+					break
 				}
 				for _, a := range r.PrivilegeAssignments {
 					for _, p := range a.Privileges {
@@ -56,15 +68,22 @@ func (s *WorkspaceService) VisibleGrants(ctx context.Context, id discovery.Ident
 					}
 				}
 				if r.NextPageToken == "" {
-					scope.Complete = true
-					// Exhausting pagination alone does not establish full grant visibility.
-					scope.Authoritative = scope.Owner == id.User && !t.BrowseOnly
-					return
+					complete = true
+					break
 				}
 				if token == r.NextPageToken {
-					return
+					break
 				}
 				token = r.NextPageToken
+			}
+			ownerWg.Wait()
+			if owner != "" {
+				scope.Owner = owner
+			}
+			if complete {
+				scope.Complete = true
+				// Exhausting pagination alone does not establish full grant visibility.
+				scope.Authoritative = scope.Owner == id.User && !t.BrowseOnly
 			}
 		})
 	}
@@ -157,25 +176,50 @@ func (s *WorkspaceService) ReadEvidence(ctx context.Context, q discovery.Evidenc
 	if t.ID != q.TableID || slices.Contains(meta.Visibility.HiddenViews, "sql") || slices.Contains(meta.Visibility.HiddenViews, "insights") {
 		return page, errors.New("Object changed or reports hidden. Check workspace settings.")
 	}
-	m, err := c.metastores.Current(ctx)
-	if err != nil || m.MetastoreId != q.Metastore {
-		return page, errors.New("Metastore changed. Recheck access.")
-	}
 	prefs, err := s.store.Catalogs(id.Profile)
 	if err != nil {
 		return page, err
 	}
-	if q.Kind == "cost" {
-		n, _ := strconv.ParseInt(q.JobID, 10, 64)
-		if slices.Contains(meta.Visibility.HiddenViews, "jobs") {
-			return page, errors.New("Jobs are hidden.")
-		}
-		if j, err := c.jobs.GetByJobId(ctx, n); err != nil || j.JobId != n {
-			return page, errors.New("Cannot verify job access.")
-		}
+	if q.Kind == "cost" && slices.Contains(meta.Visibility.HiddenViews, "jobs") {
+		return page, errors.New("Jobs are hidden.")
 	}
-	wh, err := c.warehouses.GetById(ctx, approval.WarehouseID)
-	if err != nil || wh.Id != approval.WarehouseID || wh.State != "RUNNING" {
+
+	var (
+		ms     *catalog.MetastoreAssignment
+		msErr  error
+		job    *jobs.Job
+		jobErr error
+		wh     *sql.GetWarehouseResponse
+		whErr  error
+		preWg  sync.WaitGroup
+	)
+	preWg.Add(2)
+	go func() {
+		defer preWg.Done()
+		ms, msErr = c.metastores.Current(ctx)
+	}()
+	go func() {
+		defer preWg.Done()
+		wh, whErr = c.warehouses.GetById(ctx, approval.WarehouseID)
+	}()
+	var costJobID int64
+	if q.Kind == "cost" {
+		costJobID, _ = strconv.ParseInt(q.JobID, 10, 64)
+		preWg.Add(1)
+		go func() {
+			defer preWg.Done()
+			job, jobErr = c.jobs.GetByJobId(ctx, costJobID)
+		}()
+	}
+	preWg.Wait()
+
+	if msErr != nil || ms == nil || ms.MetastoreId != q.Metastore {
+		return page, errors.New("Metastore changed. Recheck access.")
+	}
+	if q.Kind == "cost" && (jobErr != nil || job == nil || job.JobId != costJobID) {
+		return page, errors.New("Cannot verify job access.")
+	}
+	if whErr != nil || wh == nil || wh.Id != approval.WarehouseID || wh.State != "RUNNING" {
 		return page, errors.New("Select a running warehouse. This report cannot start compute.")
 	}
 	if s.pool.connected(id.Profile, id.User) != c {
@@ -196,6 +240,112 @@ func (s *WorkspaceService) ReadEvidence(ctx context.Context, q discovery.Evidenc
 		page.DBUs = val(r.Rows[0], 0)
 	}
 	lookup := map[string]discovery.Table{q.Location.FullName(): t}
+	runLookup := map[int64]*jobs.Run{}
+	permLookup := map[string]bool{}
+	if q.Kind == "lineage" && len(r.Rows) > 0 {
+		// Phase 1: pre-fetch unique neighbor tables concurrently.
+		limit := min(20, len(r.Rows))
+		neighbors := map[string]struct{}{}
+		selfName := q.Location.FullName()
+		for i := range limit {
+			row := r.Rows[i]
+			source, target := val(row, 0), val(row, 1)
+			other := source
+			if source == selfName {
+				other = target
+			} else if target != selfName {
+				continue
+			}
+			if other != "" && other != selfName {
+				neighbors[other] = struct{}{}
+			}
+		}
+
+		sem := make(chan struct{}, 6)
+		var mu sync.Mutex
+		var nwg sync.WaitGroup
+		for other := range neighbors {
+			other := other
+			nwg.Add(1)
+			go func() {
+				defer nwg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				nt := visibleNeighbor(ctx, c, other, meta, prefs)
+				mu.Lock()
+				lookup[other] = nt
+				mu.Unlock()
+			}()
+		}
+		nwg.Wait()
+
+		// Phase 2: only for rows whose neighbor is visible (or empty), pre-fetch
+		// unique job runs and workspace object permissions concurrently.
+		runIDs := map[int64]struct{}{}
+		type permKey struct{ kind, resource string }
+		permKeys := map[permKey]struct{}{}
+		jobsHidden := slices.Contains(meta.Visibility.HiddenViews, "jobs")
+		for i := range limit {
+			row := r.Rows[i]
+			source, target := val(row, 0), val(row, 1)
+			other := source
+			if source == selfName {
+				other = target
+			} else if target != selfName {
+				continue
+			}
+			if other != "" && lookup[other].Location.Table == "" {
+				continue
+			}
+			switch val(row, 2) {
+			case "JOB":
+				if !jobsHidden {
+					if runID, e := strconv.ParseInt(val(row, 4), 10, 64); e == nil && runID > 0 {
+						runIDs[runID] = struct{}{}
+					}
+				}
+			case "NOTEBOOK", "DBSQL_QUERY":
+				resource, kind := val(row, 3), "queries"
+				if val(row, 2) == "NOTEBOOK" {
+					kind = "notebooks"
+				}
+				if !slices.Contains(meta.Visibility.HiddenViews, kind) && lineageResourceID.MatchString(resource) {
+					permKeys[permKey{kind: kind, resource: resource}] = struct{}{}
+				}
+			}
+		}
+
+		var ewg sync.WaitGroup
+		for runID := range runIDs {
+			runID := runID
+			ewg.Add(1)
+			go func() {
+				defer ewg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if run, e := c.jobs.GetRun(ctx, jobs.GetRunRequest{RunId: runID}); e == nil && run != nil {
+					mu.Lock()
+					runLookup[runID] = run
+					mu.Unlock()
+				}
+			}()
+		}
+		for pk := range permKeys {
+			pk := pk
+			ewg.Add(1)
+			go func() {
+				defer ewg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				_, e := c.workspace.GetPermissionsByWorkspaceObjectTypeAndWorkspaceObjectId(ctx, pk.kind, pk.resource)
+				mu.Lock()
+				permLookup[pk.kind+"\x00"+pk.resource] = e == nil
+				mu.Unlock()
+			}()
+		}
+		ewg.Wait()
+	}
+
 	for i, row := range r.Rows {
 		if q.Kind == "audit" {
 			ms, _ := strconv.ParseInt(val(row, 3), 10, 64)
@@ -235,8 +385,8 @@ func (s *WorkspaceService) ReadEvidence(ctx context.Context, q discovery.Evidenc
 		case "JOB":
 			runID, e := strconv.ParseInt(val(row, 4), 10, 64)
 			if e == nil && runID > 0 && !slices.Contains(meta.Visibility.HiddenViews, "jobs") {
-				run, e := c.jobs.GetRun(ctx, jobs.GetRunRequest{RunId: runID})
-				if e == nil && run.RunId == runID && strconv.FormatInt(run.JobId, 10) == val(row, 3) {
+				run := runLookup[runID]
+				if run != nil && run.RunId == runID && strconv.FormatInt(run.JobId, 10) == val(row, 3) {
 					o.EntityID = val(row, 3)
 					o.RunID = val(row, 4)
 					if run.State != nil {
@@ -250,7 +400,7 @@ func (s *WorkspaceService) ReadEvidence(ctx context.Context, q discovery.Evidenc
 				kind = "notebooks"
 			}
 			if !slices.Contains(meta.Visibility.HiddenViews, kind) && lineageResourceID.MatchString(resource) {
-				if _, e := c.workspace.GetPermissionsByWorkspaceObjectTypeAndWorkspaceObjectId(ctx, kind, resource); e == nil {
+				if permLookup[kind+"\x00"+resource] {
 					o.EntityID = resource
 				}
 			}

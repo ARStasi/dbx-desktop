@@ -698,9 +698,9 @@ export function SqlView(props: {
     }
   };
 
-  const formatQuery = () => {
+  const formatQuery = async () => {
     try {
-      editor.current?.format();
+      await editor.current?.format();
       setNotice("");
     } catch (e) {
       setNotice(`Could not format: ${errorText(e).split("\n")[0]}`);

@@ -37,8 +37,10 @@ export function match(t: Table, term: string, tags: string[] = []): Hit | undefi
   return best;
 }
 
+const hitCollator = new Intl.Collator();
+
 export function rankHits(hits: Iterable<Hit>) {
-  return Array.from(hits).sort((a, b) => a.rank - b.rank || fullName(a.location).localeCompare(fullName(b.location)));
+  return Array.from(hits).sort((a, b) => a.rank - b.rank || hitCollator.compare(fullName(a.location), fullName(b.location)));
 }
 
 type Task = { scope: Location; token: string; table?: Table };
@@ -95,6 +97,38 @@ export function searchMetadata(filters: Filters, read: ReadPage, publish: (progr
       else if (filters.tags) queue.push({ scope: item.location, token: "", table: item });
     }
   }
+  let publishTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPublishAt = 0;
+
+  function emitNow() {
+    if (publishTimer !== null) {
+      clearTimeout(publishTimer);
+      publishTimer = null;
+    }
+    if (disposed) return;
+    lastPublishAt = Date.now();
+    publish({
+      hits: rankHits(hits.values()),
+      pending: queue.length + active.size,
+      pages,
+      tables,
+      missingColumns,
+      failures: [...failures],
+      fetchedAt,
+      paused: !active.size && queue.length > 0,
+    });
+  }
+
+  function schedulePublish() {
+    const doneOrPaused = active.size === 0;
+    const elapsed = Date.now() - lastPublishAt;
+    if (doneOrPaused || elapsed >= 80) {
+      emitNow();
+    } else if (publishTimer === null) {
+      publishTimer = setTimeout(emitNow, 80 - elapsed);
+    }
+  }
+
   function pump() {
     if (disposed) return;
     while (active.size < 3 && queue.length && remaining > 0) {
@@ -116,21 +150,16 @@ export function searchMetadata(filters: Filters, read: ReadPage, publish: (progr
           pump();
         });
     }
-    publish({
-      hits: rankHits(hits.values()),
-      pending: queue.length + active.size,
-      pages,
-      tables,
-      missingColumns,
-      failures: [...failures],
-      fetchedAt,
-      paused: !active.size && queue.length > 0,
-    });
+    schedulePublish();
   }
   pump();
   return {
     cancel() {
       disposed = true;
+      if (publishTimer !== null) {
+        clearTimeout(publishTimer);
+        publishTimer = null;
+      }
       for (const call of active) call.cancel?.();
       queue.length = 0;
     },

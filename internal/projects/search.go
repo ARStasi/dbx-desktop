@@ -68,13 +68,25 @@ func FileDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(dat
 // Read only ordinary source files rooted in this checkout. A symbolic link,
 // including at a directory boundary, is never an eligible replacement.
 func readSource(root *os.Root, rel string) ([]byte, fs.FileMode, error) {
+	return readSourceChecked(root, rel, nil)
+}
+
+func readSourceChecked(root *os.Root, rel string, safeDirs map[string]bool) ([]byte, fs.FileMode, error) {
 	if !sourcePath(rel) {
 		return nil, 0, errors.New("excluded path")
 	}
 	for prefix := rel; prefix != "."; prefix = path.Dir(prefix) {
+		if safeDirs != nil && prefix != rel && safeDirs[prefix] {
+			break
+		}
 		st, e := root.Lstat(filepath.FromSlash(prefix))
 		if e != nil || st.Mode()&os.ModeSymlink != 0 {
 			return nil, 0, errors.New("unavailable or linked file")
+		}
+	}
+	if safeDirs != nil {
+		for dir := path.Dir(rel); dir != "." && !safeDirs[dir]; dir = path.Dir(dir) {
+			safeDirs[dir] = true
 		}
 	}
 	f, err := root.Open(filepath.FromSlash(rel))
@@ -133,6 +145,10 @@ func Search(ctx context.Context, dir, term, filter string) (SearchResult, error)
 		}
 	}
 	var total int
+	lowerFilter := strings.ToLower(filter)
+	termBytes := []byte(term)
+	newlineByte := []byte("\n")
+	safeDirs := map[string]bool{}
 	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -152,10 +168,10 @@ func Search(ctx context.Context, dir, term, filter string) (SearchResult, error)
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || included != nil && !included[rel] || !strings.Contains(strings.ToLower(rel), strings.ToLower(filter)) || !sourcePath(rel) {
+		if !d.Type().IsRegular() || included != nil && !included[rel] || (lowerFilter != "" && !strings.Contains(strings.ToLower(rel), lowerFilter)) || !sourcePath(rel) {
 			return nil
 		}
-		b, _, err := readSource(root, rel)
+		b, _, err := readSourceChecked(root, rel, safeDirs)
 		if err != nil {
 			return nil
 		}
@@ -165,12 +181,12 @@ func Search(ctx context.Context, dir, term, filter string) (SearchResult, error)
 			result.Limited = true
 			return fs.SkipAll
 		}
-		at := bytes.Index(b, []byte(term))
+		at := bytes.Index(b, termBytes)
 		if at < 0 {
 			return nil
 		}
-		lo, hi := max(0, at-80), min(len(b), at+len(term)+80)
-		result.Matches = append(result.Matches, Match{Path: rel, Count: bytes.Count(b, []byte(term)), Line: 1 + bytes.Count(b[:at], []byte("\n")), Preview: string(b[lo:hi]), Digest: FileDigest(b)})
+		lo, hi := max(0, at-80), min(len(b), at+len(termBytes)+80)
+		result.Matches = append(result.Matches, Match{Path: rel, Count: bytes.Count(b, termBytes), Line: 1 + bytes.Count(b[:at], newlineByte), Preview: string(b[lo:hi]), Digest: FileDigest(b)})
 		if len(result.Matches) >= 200 {
 			result.Limited = true
 			return fs.SkipAll

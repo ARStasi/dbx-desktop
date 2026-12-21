@@ -29,7 +29,7 @@ export function ScratchpadQuickSwitch(props: {
   const [allTags, setAllTags] = useState<string[]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [kindFilter, setKindFilter] = useState<QuickKindFilter>("all");
-  const [items, setItems] = useState<ScratchFile[]>([]);
+  const [rawItems, setRawItems] = useState<ScratchFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -50,35 +50,44 @@ export function ScratchpadQuickSwitch(props: {
       .catch(() => {});
   }, [props.profile]);
 
+  const x1 = enabled("X1");
+
   useEffect(() => {
     let live = true;
+    const fetchQuery = x1 ? "" : query;
     const t = setTimeout(
       () => {
-        DesktopService.SearchAllScratchpads(props.profile, enabled("X1") ? "" : query, selectedTags)
+        DesktopService.SearchAllScratchpads(props.profile, fetchQuery, selectedTags)
           .then((res) => {
             if (!live) return;
-            const term = query.trim().toLowerCase();
-            setItems(
-              (res ?? []).filter(
-                (file) =>
-                  !enabled("X1") ||
-                  !term ||
-                  file.name.toLowerCase().includes(term) ||
-                  file.tags?.some((tag) => tag.toLowerCase().includes(term)),
-              ),
-            );
+            setRawItems(res ?? []);
             setCursor(0);
             setLoading(false);
           })
           .catch(() => live && setLoading(false));
       },
-      query ? 90 : 0,
+      fetchQuery ? 90 : 0,
     );
     return () => {
       live = false;
       clearTimeout(t);
     };
-  }, [props.profile, query, selectedTags]);
+  }, [props.profile, x1 ? "" : query, selectedTags, x1]);
+
+  const items = useMemo(() => {
+    if (!x1) return rawItems;
+    const term = query.trim().toLowerCase();
+    if (!term) return rawItems;
+    return rawItems.filter(
+      (file) =>
+        file.name.toLowerCase().includes(term) ||
+        file.tags?.some((tag) => tag.toLowerCase().includes(term)),
+    );
+  }, [rawItems, x1, query]);
+
+  useEffect(() => {
+    if (x1) setCursor(0);
+  }, [x1, query]);
 
   const matchedWorkspaces = useMemo(() => {
     if (!hasMultiWorkspaces) return [];

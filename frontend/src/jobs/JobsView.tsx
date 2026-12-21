@@ -10,7 +10,7 @@ import {
   type RecoveryOutcome,
   type RecoveryPreview,
 } from "../../bindings/dbx-desktop";
-import { useAllCapabilities } from "../access/useCapabilities";
+import { useCapabilityRecord } from "../access/useCapabilities";
 import { displayName, errorText, openExternal, stateLabel } from "../lib";
 import { effectiveSecurity } from "../workspaces/model";
 import { GeniePanel } from "../genie/GeniePanel";
@@ -116,7 +116,7 @@ function readStars(key: string): string[] {
 
 export function JobsView(props: Props) {
   const profile = props.workspace.profile.name;
-  const caps = useAllCapabilities()[profile]?.caps;
+  const caps = useCapabilityRecord(profile).caps;
   const [foreground, setForeground] = useState(!document.hidden);
   useEffect(() => {
     const change = () => setForeground(!document.hidden);

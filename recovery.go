@@ -306,13 +306,12 @@ func postRecovery(ctx context.Context, c *apiClients, plan recoveryPlan, req Rec
 	if err = cfg.Authenticate(r); err != nil {
 		return out, errors.New("Could not authenticate the recovery request.")
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(r)
+	res, err := noRedirectClient.Do(r)
 	unknown := RecoveryOutcome{Unknown: true}
 	if err != nil {
 		return unknown, nil
 	}
-	defer res.Body.Close()
+	defer drainAndClose(res.Body)
 	if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized {
 		return out, errors.New("Databricks denied recovery. Recheck sign-in and permissions.")
 	}

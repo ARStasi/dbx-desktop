@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -100,9 +101,25 @@ func Status(root string) Env {
 	return e
 }
 
+var (
+	uvPathMu     sync.RWMutex
+	cachedUVPath string
+)
+
 // FindUV returns the uv executable, or "" when it is not installed.
 func FindUV() string {
+	uvPathMu.RLock()
+	cached := cachedUVPath
+	uvPathMu.RUnlock()
+	if cached != "" {
+		if st, err := os.Stat(cached); err == nil && !st.IsDir() {
+			return cached
+		}
+	}
 	if p, err := exec.LookPath("uv"); err == nil {
+		uvPathMu.Lock()
+		cachedUVPath = p
+		uvPathMu.Unlock()
 		return p
 	}
 	home, _ := os.UserHomeDir()
@@ -118,6 +135,9 @@ func FindUV() string {
 	} {
 		p := filepath.Join(dir, name)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			uvPathMu.Lock()
+			cachedUVPath = p
+			uvPathMu.Unlock()
 			return p
 		}
 	}

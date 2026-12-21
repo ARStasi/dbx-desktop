@@ -113,7 +113,7 @@ func (s *WorkspaceService) UploadImport(ctx context.Context, id discovery.Identi
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	drainAndClose(resp.Body)
 	return nil
 }
 

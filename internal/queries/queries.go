@@ -405,11 +405,18 @@ func ReadHistory(path string) ([]HistoryEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(entries) > HistoryKeep {
+		entries = entries[len(entries)-HistoryKeep:]
+	}
 	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
 		entries[i], entries[j] = entries[j], entries[i]
 	}
 	return entries, nil
 }
+
+var historyLineCounts = map[string]int{}
+
+const historyCompactSlack = 100
 
 func readHistoryOldestFirst(path string) ([]HistoryEntry, error) {
 	f, err := os.Open(path)
@@ -432,25 +439,59 @@ func readHistoryOldestFirst(path string) ([]HistoryEntry, error) {
 	return entries, sc.Err()
 }
 
-// AppendHistory adds an entry and trims the file to the newest HistoryKeep.
+// AppendHistory adds an entry in O(1) via append and compacts the file back to
+// the newest HistoryKeep entries periodically.
 func AppendHistory(path string, e HistoryEntry) error {
 	historyMu.Lock()
 	defer historyMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(line); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	clean := filepath.Clean(path)
+	count, ok := historyLineCounts[clean]
+	if !ok {
+		// Initialize line count cheaply on first append for this path in this session.
+		if entries, err := readHistoryOldestFirst(path); err == nil {
+			count = len(entries)
+		} else {
+			count = 1
+		}
+	} else {
+		count++
+	}
+	if count < HistoryKeep+historyCompactSlack {
+		historyLineCounts[clean] = count
+		return nil
+	}
+
 	entries, err := readHistoryOldestFirst(path)
 	if err != nil {
 		return err
 	}
-	entries = append(entries, e)
 	if len(entries) > HistoryKeep {
 		entries = entries[len(entries)-HistoryKeep:]
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
-	for _, e := range entries {
-		if err := enc.Encode(e); err != nil {
+	for _, entry := range entries {
+		if err := enc.Encode(entry); err != nil {
 			return err
 		}
 	}
@@ -458,5 +499,9 @@ func AppendHistory(path string, e HistoryEntry) error {
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	historyLineCounts[clean] = len(entries)
+	return nil
 }

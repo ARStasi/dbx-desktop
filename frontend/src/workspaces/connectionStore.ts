@@ -36,22 +36,26 @@ export function getConnection(profile: string): WorkspaceConnection {
   return snapshot[profile] ?? EMPTY_CONN;
 }
 
+function subscribe(cb: () => void) {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+function getAllSnapshot(): Record<string, WorkspaceConnection> {
+  return snapshot;
+}
+
 export function useConnections(): Record<string, WorkspaceConnection> {
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => snapshot,
-  );
+  return useSyncExternalStore(subscribe, getAllSnapshot);
 }
 
 export function useWorkspaceConnection(profile: string | undefined): WorkspaceConnection {
-  const all = useConnections();
-  if (!profile) return EMPTY_CONN;
-  return all[profile] ?? EMPTY_CONN;
+  return useSyncExternalStore(
+    subscribe,
+    () => (profile ? snapshot[profile] ?? EMPTY_CONN : EMPTY_CONN),
+  );
 }
 
 /** Independently establishes or refreshes a connection for one workspace. */

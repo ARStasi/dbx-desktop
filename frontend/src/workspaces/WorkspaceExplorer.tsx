@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { WorkspaceService, type AppStatus, type Workspace } from "../../bindings/dbx-desktop";
 import type { ExplorerPrefs } from "../../bindings/dbx-desktop/internal/settings/models";
 import { enabled } from "../shared/features";
@@ -13,8 +13,7 @@ import {
   useCatalogStore,
 } from "../sql/catalogStore";
 import { qualified } from "../sql/csv";
-import { CloudStatusIndicator } from "../status/CloudStatus";
-import type { CloudStatusState } from "../status/useCloudStatus";
+import { CloudStatusIndicator } from "../status/CloudStatusIndicator";
 import { connectMany, connectWorkspace, disconnectWorkspace, useConnections } from "./connectionStore";
 import {
   buildGroupTree,
@@ -52,7 +51,6 @@ export interface WorkspaceExplorerProps {
   workspaceViews: Record<string, WorkspaceView>;
   authEpoch: Record<string, number>;
   cli: AppStatus["cli"] | undefined;
-  cloudStatus: CloudStatusState;
   onUpdatePrefs: (patch: Partial<ExplorerPrefs>) => void;
   onPreviewSidebarWidth?: (width: number) => void;
   onCollapseSidebar: () => void;
@@ -235,7 +233,7 @@ function ExplorerCatalogTree(props: {
   );
 }
 
-export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
+export const WorkspaceExplorer = memo(function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   const connections = useConnections();
   const allCaps = useAllCapabilities();
   const [query, setQuery] = useState("");
@@ -645,16 +643,27 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     const startX = e.clientX;
     const startW = navRef.current?.getBoundingClientRect().width || props.prefs.sidebarWidth || DEFAULT_SIDEBAR_WIDTH;
     let latestW = Math.round(startW);
+    let rafId = 0;
     setResizing(true);
 
     const onMove = (ev: MouseEvent) => {
       latestW = Math.min(480, Math.max(200, Math.round(startW + (ev.clientX - startX))));
-      props.onPreviewSidebarWidth?.(latestW);
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          props.onPreviewSidebarWidth?.(latestW);
+        });
+      }
     };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       setResizing(false);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      props.onPreviewSidebarWidth?.(latestW);
       props.onUpdatePrefs({ sidebarWidth: latestW });
     };
     window.addEventListener("mousemove", onMove);
@@ -1613,7 +1622,6 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
           <span className="name">Projects &amp; Deploy</span>
         </button>
         <CloudStatusIndicator
-          state={props.cloudStatus}
           active={props.activeAppView === "status"}
           onOpen={() => props.onOpenAppView("status")}
         />
@@ -1905,4 +1913,4 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
       )}
     </nav>
   );
-}
+});

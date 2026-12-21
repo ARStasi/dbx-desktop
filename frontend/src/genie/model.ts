@@ -260,9 +260,9 @@ export function parseMessageSegments(text: string): MessageSegment[] {
     const fenceLen = open[1].length;
     const lang = (open[2] || "").toLowerCase();
     const codeLines: string[] = [];
+    const closeRe = new RegExp(`^\\s*${fenceChar === "~" ? "~" : "`"}{${fenceLen},}\\s*$`);
     i++;
     while (i < lines.length) {
-      const closeRe = new RegExp(`^\\s*${fenceChar === "~" ? "~" : "`"}{${fenceLen},}\\s*$`);
       if (closeRe.test(lines[i])) {
         i++;
         break;

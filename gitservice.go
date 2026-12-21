@@ -51,8 +51,8 @@ func (s *GitService) ToolStatus(projectID string) (gitcli.ToolStatus, error) {
 	host := ""
 	if projectID != "" {
 		if dir, err := s.projectDir(projectID); err == nil {
-			if st, err := gitcli.Status(context.Background(), dir); err == nil && st.Remote.Host != "" {
-				host = st.Remote.Host
+			if remote, ok := gitcli.Remote(context.Background(), dir); ok && remote.Host != "" {
+				host = remote.Host
 			}
 		}
 	}
@@ -158,7 +158,7 @@ func (s *GitService) Push(projectID string, setUpstream bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	st, err := gitcli.Status(context.Background(), dir)
+	st, err := gitcli.QuickStatus(context.Background(), dir)
 	if err != nil {
 		return "", err
 	}
@@ -177,11 +177,11 @@ func (s *GitService) ListPRs(projectID string) ([]gitcli.PRSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := gitcli.Status(context.Background(), dir)
-	if err != nil || !st.IsRepo {
+	remote, ok := gitcli.Remote(context.Background(), dir)
+	if !ok {
 		return []gitcli.PRSummary{}, nil
 	}
-	return gitcli.ListPRs(context.Background(), dir, st.Remote)
+	return gitcli.ListPRs(context.Background(), dir, remote)
 }
 
 // CreatePR creates a pull request via gh CLI or returns a browser compare URL.
@@ -190,17 +190,19 @@ func (s *GitService) CreatePR(projectID string, req gitcli.CreatePRRequest) (git
 	if err != nil {
 		return gitcli.CreatePRResult{}, err
 	}
-	st, err := gitcli.Status(context.Background(), dir)
-	if err != nil {
-		return gitcli.CreatePRResult{}, err
-	}
-	if !st.IsRepo {
+	ctx := context.Background()
+	remote, ok := gitcli.Remote(ctx, dir)
+	if !ok {
 		return gitcli.CreatePRResult{}, errors.New("not a git repository")
 	}
 	if req.Head == "" {
+		st, err := gitcli.QuickStatus(ctx, dir)
+		if err != nil {
+			return gitcli.CreatePRResult{}, err
+		}
 		req.Head = st.Branch
 	}
-	return gitcli.CreatePR(context.Background(), dir, st.Remote, req)
+	return gitcli.CreatePR(ctx, dir, remote, req)
 }
 
 // ListWorkflowRuns fetches recent GitHub Actions runs (including environment
@@ -210,11 +212,11 @@ func (s *GitService) ListWorkflowRuns(projectID string) ([]gitcli.WorkflowRun, e
 	if err != nil {
 		return nil, err
 	}
-	st, err := gitcli.Status(context.Background(), dir)
-	if err != nil || !st.IsRepo {
+	remote, ok := gitcli.Remote(context.Background(), dir)
+	if !ok {
 		return []gitcli.WorkflowRun{}, nil
 	}
-	return gitcli.ListWorkflowRuns(context.Background(), dir, st.Remote)
+	return gitcli.ListWorkflowRuns(context.Background(), dir, remote)
 }
 
 // TriggerWorkflow manually dispatches a GitHub Actions workflow run for a stage.
@@ -223,20 +225,17 @@ func (s *GitService) TriggerWorkflow(projectID, workflowFile, ref, target string
 	if err != nil {
 		return "", err
 	}
-	st, err := gitcli.Status(context.Background(), dir)
-	if err != nil {
-		return "", err
-	}
-	if !st.IsRepo {
+	remote, ok := gitcli.Remote(context.Background(), dir)
+	if !ok {
 		return "", errors.New("not a git repository")
 	}
-	return gitcli.TriggerWorkflow(context.Background(), dir, st.Remote, workflowFile, ref, target)
+	return gitcli.TriggerWorkflow(context.Background(), dir, remote, workflowFile, ref, target)
 }
 
 // InspectOrSyncGitFolder checks a stage's configured Databricks Git Folder and
 // optionally updates it to match the local pushed branch.
 func (s *GitService) InspectOrSyncGitFolder(projectID, stageName string, pullUpdate bool) (GitFolderSyncResult, error) {
-	detail, err := s.projects.LoadProject(projectID)
+	detail, err := s.projects.loadProjectConfig(projectID)
 	if err != nil {
 		return GitFolderSyncResult{}, err
 	}
@@ -258,7 +257,7 @@ func (s *GitService) InspectOrSyncGitFolder(projectID, stageName string, pullUpd
 		}
 	}
 
-	gitSt, _ := gitcli.Status(context.Background(), detail.Entry.Path)
+	gitSt, _ := gitcli.QuickStatus(context.Background(), detail.Entry.Path)
 	clients, err := s.ws.pool.get(profile)
 	if err != nil {
 		return GitFolderSyncResult{}, err

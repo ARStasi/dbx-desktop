@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dbx-desktop/internal/discovery"
@@ -127,7 +128,7 @@ func (s *ProjectService) CompareStage(ctx context.Context, r CompareRequest) (Co
 	var out CompareSnapshot
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	d, err := s.LoadProject(r.ProjectID)
+	d, err := s.loadProjectConfig(r.ProjectID)
 	if err != nil {
 		return out, err
 	}
@@ -164,7 +165,7 @@ func (s *ProjectService) CompareStage(ctx context.Context, r CompareRequest) (Co
 		if !pipelineID.MatchString(r.Resource) {
 			return out, errors.New("enter a pipeline ID")
 		}
-		p, e := pipelines.NewPipelines(c.api).GetByPipelineId(ctx, r.Resource)
+		p, e := c.pipelines.GetByPipelineId(ctx, r.Resource)
 		if e != nil || p.PipelineId != r.Resource || p.Spec == nil {
 			return out, errors.New("pipeline inaccessible, incomplete or missing")
 		}
@@ -203,17 +204,32 @@ func (s *ProjectService) CompareStage(ctx context.Context, r CompareRequest) (Co
 		if slices.Contains(meta.Visibility.HiddenViews, "secrets") {
 			return out, errors.New("secrets hidden")
 		}
+		available := make([]bool, len(entries))
+		sem := make(chan struct{}, 8)
+		var swg sync.WaitGroup
+		for i, entry := range entries {
+			if entry.ResolvedFullName == "" || strings.Contains(entry.ResolvedFullName, "${") || !discovery.Visible(entry.ResolvedCatalog, meta, prefs) {
+				continue
+			}
+			swg.Add(1)
+			go func(idx int, fullName string) {
+				defer swg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if _, e := c.secretsUC.GetSecret(ctx, catalog.GetSecretRequest{FullName: fullName, IncludeValue: false}); e == nil {
+					available[idx] = true
+				}
+			}(i, entry.ResolvedFullName)
+		}
+		swg.Wait()
 		for i, entry := range entries {
 			name := fmt.Sprintf("Reference %d · %s", i+1, entry.EnvVar)
-			out.Fields[name] = "Unknown"
-			if entry.ResolvedFullName != "" && !strings.Contains(entry.ResolvedFullName, "${") && discovery.Visible(entry.ResolvedCatalog, meta, prefs) {
-				_, e := c.secretsUC.GetSecret(ctx, catalog.GetSecretRequest{FullName: entry.ResolvedFullName, IncludeValue: false})
-				if e == nil {
-					out.Fields[name] = "Metadata available"
-					continue
-				}
+			if available[i] {
+				out.Fields[name] = "Metadata available"
+			} else {
+				out.Fields[name] = "Unknown"
+				out.Unknown = append(out.Unknown, name)
 			}
-			out.Unknown = append(out.Unknown, name)
 		}
 	}
 	for _, ev := range s.history(r.ProjectID, r.Stage) {

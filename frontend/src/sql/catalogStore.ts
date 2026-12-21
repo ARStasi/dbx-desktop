@@ -47,6 +47,7 @@ type Entry = {
   epoch: number;
   primed: boolean;
   listeners: Set<() => void>;
+  subscribe: (cb: () => void) => () => void;
 };
 
 const entries = new Map<string, Entry>();
@@ -85,7 +86,19 @@ function getEntry(profile: string, authEpoch: number): Entry {
   const k = storeKey(profile, authEpoch);
   let entry = entries.get(k);
   if (!entry) {
-    entry = { snapshot: initialSnapshot(), epoch: 0, primed: false, listeners: new Set() };
+    const listeners = new Set<() => void>();
+    entry = {
+      snapshot: initialSnapshot(),
+      epoch: 0,
+      primed: false,
+      listeners,
+      subscribe(cb: () => void) {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+        };
+      },
+    };
     entries.set(k, entry);
   }
   return entry;
@@ -98,14 +111,14 @@ function update(entry: Entry, patch: Partial<CatalogSnapshot>) {
 
 export function useCatalogStore(profile: string, authEpoch = 0): CatalogSnapshot {
   const entry = getEntry(profile, authEpoch);
-  return useSyncExternalStore(
-    (cb) => {
-      entry.listeners.add(cb);
-      return () => {
-        entry.listeners.delete(cb);
-      };
-    },
-    () => entry.snapshot,
+  return useSyncExternalStore(entry.subscribe, () => entry.snapshot);
+}
+
+/** Selective hook for views that only care about visible catalog preferences. */
+export function useCatalogVisiblePrefs(profile: string, authEpoch = 0): string[] | null {
+  const entry = getEntry(profile, authEpoch);
+  return useSyncExternalStore(entry.subscribe, () =>
+    entry.snapshot.prefsLoaded ? entry.snapshot.prefs.visible : null,
   );
 }
 

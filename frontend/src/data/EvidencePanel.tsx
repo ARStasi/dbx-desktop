@@ -16,7 +16,7 @@ import type {
   Membership,
   Table,
 } from "../../bindings/dbx-desktop/internal/discovery/models";
-import { useAllCapabilities } from "../access/useCapabilities";
+import { useCapabilityRecord } from "../access/useCapabilities";
 import { errorText, openExternal } from "../lib";
 import { enabled } from "../shared/features";
 import { explain, impact, jobUsage, latestProducer, mergeEdges, neighbors, reviewFindings } from "./evidence";
@@ -39,7 +39,7 @@ const maxNodes = 10;
 
 export function EvidencePanel(props: Props) {
   const [panel, setPanel] = useState<"access" | "lineage">();
-  const metastore = useAllCapabilities()[props.id.profile]?.caps?.metastore ?? "";
+  const metastore = useCapabilityRecord(props.id.profile).caps?.metastore ?? "";
   const allowed =
     props.canSQL &&
     !!props.id.workspaceId &&

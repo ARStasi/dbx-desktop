@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NotebookService } from "../../bindings/dbx-desktop";
 import type { Variable } from "../../bindings/dbx-desktop/internal/pykernel/models";
-import { useAllCapabilities } from "../access/useCapabilities";
+import { useCapabilityRecord } from "../access/useCapabilities";
 import { errorText } from "../lib";
 import type { CellRunState } from "./CellOutput";
 import type { Cell } from "./format";
@@ -22,7 +22,7 @@ export function Outline({
   onSelect: (id: string) => void;
   session?: string;
 }) {
-  const caps = useAllCapabilities()[profile]?.caps;
+  const caps = useCapabilityRecord(profile).caps;
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState(false);
   const [snapshot, setSnapshot] = useState<Variable[]>();

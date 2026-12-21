@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { GenieService } from "../../bindings/dbx-desktop";
 import type { DoctorSummary, Info as GenieInfo, StreamEvent } from "../../bindings/dbx-desktop/internal/geniecli/models";
 import { errorText } from "../lib";
 import { Markdown } from "../notebook/Markdown";
+import "./genie.css";
 import {
   applyStreamEvent,
   emptyThread,
@@ -56,7 +57,100 @@ export function GenieIcon(props: { className?: string }) {
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 640;
 
-export function GeniePanel(props: {
+const GenieMessageBody = memo(function GenieMessageBody(props: {
+  id: string;
+  text: string;
+  surface: GenieSurface;
+  hasSelection?: boolean;
+  copiedId: string;
+  onInsertCode?: (lang: string, code: string) => void;
+  onReplaceCode?: (lang: string, code: string) => void;
+  onOpenNewTab?: (code: string) => void;
+  onReplaceNotebook?: (source: string) => void;
+  onCopy: (id: string, text: string) => void;
+}) {
+  const { id, text, surface, copiedId, onCopy } = props;
+  const segments = useMemo(() => parseMessageSegments(text), [text]);
+  return (
+    <>
+      {segments.map((seg, i) =>
+        seg.kind === "markdown" ? (
+          <Markdown key={`${id}:md:${i}`} text={seg.text} />
+        ) : (
+          <div key={`${id}:code:${i}`} className="genie-code">
+            <div className="genie-code-bar">
+              <span className="genie-code-lang">
+                {seg.isNotebookSource ? "Notebook" : seg.lang || (surface === "sql" ? "sql" : "code")}
+              </span>
+              {surface === "sql" && props.onInsertCode && (
+                <button
+                  className="btn small"
+                  onClick={() => props.onInsertCode?.(seg.lang, seg.code)}
+                  title="Insert at cursor"
+                >
+                  Insert
+                </button>
+              )}
+              {surface === "sql" && props.onReplaceCode && (
+                <button
+                  className="btn small"
+                  onClick={() => props.onReplaceCode?.(seg.lang, seg.code)}
+                  title={props.hasSelection ? "Replace selected SQL" : "Replace entire query"}
+                >
+                  {props.hasSelection ? "Replace selection" : "Replace"}
+                </button>
+              )}
+              {surface === "sql" && props.onOpenNewTab && (
+                <button
+                  className="btn small"
+                  onClick={() => props.onOpenNewTab?.(seg.code)}
+                  title="Open in a new scratchpad tab"
+                >
+                  New tab
+                </button>
+              )}
+              {surface === "notebook" && seg.isNotebookSource && props.onReplaceNotebook && (
+                <button
+                  className="btn small"
+                  onClick={() => props.onReplaceNotebook?.(seg.code)}
+                  title="Replace all cells with this notebook"
+                >
+                  Replace notebook
+                </button>
+              )}
+              {surface === "notebook" && !seg.isNotebookSource && props.onInsertCode && (
+                <button
+                  className="btn small"
+                  onClick={() => props.onInsertCode?.(seg.lang, seg.code)}
+                  title="Insert as a new cell below the focused cell"
+                >
+                  Add cell
+                </button>
+              )}
+              {surface === "notebook" && !seg.isNotebookSource && props.onReplaceCode && (
+                <button
+                  className="btn small"
+                  onClick={() => props.onReplaceCode?.(seg.lang, seg.code)}
+                  title="Replace the focused cell"
+                >
+                  Replace cell
+                </button>
+              )}
+              <button className="btn small" onClick={() => onCopy(`${id}:c:${i}`, seg.code)}>
+                {copiedId === `${id}:c:${i}` ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <pre>
+              <code>{seg.code}</code>
+            </pre>
+          </div>
+        ),
+      )}
+    </>
+  );
+});
+
+export const GeniePanel = memo(function GeniePanel(props: {
   surface: GenieSurface;
   profile: string;
   workspaceName: string;
@@ -141,17 +235,33 @@ export function GeniePanel(props: {
   }, [checkStatus]);
 
   useEffect(() => {
+    const queue: { target: string; data: StreamEvent }[] = [];
+    let rafId = 0;
+    const flush = () => {
+      rafId = 0;
+      if (queue.length === 0) return;
+      const batch = queue.splice(0, queue.length);
+      setThreads((all) => {
+        let next = all;
+        for (const item of batch) {
+          const cur = next[item.target] ?? emptyThread();
+          next = { ...next, [item.target]: applyStreamEvent(cur, item.data) };
+        }
+        return next;
+      });
+    };
     const off = Events.On("genie-event", (ev: { data: unknown }) => {
       const data = ev.data as StreamEvent | undefined;
       if (!data?.runId) return;
       const target = runTargets.current.get(data.runId);
       if (!target) return;
-      setThreads((all) => {
-        const cur = all[target] ?? emptyThread();
-        return { ...all, [target]: applyStreamEvent(cur, data) };
-      });
+      queue.push({ target, data });
+      if (!rafId) rafId = requestAnimationFrame(flush);
     });
-    return () => off();
+    return () => {
+      off();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   // Auto-scroll when messages or streaming text grow.
@@ -305,12 +415,24 @@ export function GeniePanel(props: {
   const startResize = (e: React.MouseEvent) => {
     if (!props.onWidthChange) return;
     e.preventDefault();
+    let rafId = 0;
+    let latest = 0;
     setResizing(true);
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - ev.clientX));
-      props.onWidthChange?.(next);
+      latest = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - ev.clientX));
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          props.onWidthChange?.(latest);
+        });
+      }
     };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        if (latest) props.onWidthChange?.(latest);
+      }
       setResizing(false);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -598,83 +720,20 @@ export function GeniePanel(props: {
                   </details>
                 )}
 
-                {m.text &&
-                  parseMessageSegments(m.text).map((seg, i) =>
-                    seg.kind === "markdown" ? (
-                      <Markdown key={`${m.id}:md:${i}`} text={seg.text} />
-                    ) : (
-                      <div key={`${m.id}:code:${i}`} className="genie-code">
-                        <div className="genie-code-bar">
-                          <span className="genie-code-lang">
-                            {seg.isNotebookSource ? "Notebook" : seg.lang || (surface === "sql" ? "sql" : "code")}
-                          </span>
-                          {surface === "sql" && props.onInsertCode && (
-                            <button
-                              className="btn small"
-                              onClick={() => props.onInsertCode?.(seg.lang, seg.code)}
-                              title="Insert at cursor"
-                            >
-                              Insert
-                            </button>
-                          )}
-                          {surface === "sql" && props.onReplaceCode && (
-                            <button
-                              className="btn small"
-                              onClick={() => props.onReplaceCode?.(seg.lang, seg.code)}
-                              title={props.hasSelection ? "Replace selected SQL" : "Replace entire query"}
-                            >
-                              {props.hasSelection ? "Replace selection" : "Replace"}
-                            </button>
-                          )}
-                          {surface === "sql" && props.onOpenNewTab && (
-                            <button
-                              className="btn small"
-                              onClick={() => props.onOpenNewTab?.(seg.code)}
-                              title="Open in a new scratchpad tab"
-                            >
-                              New tab
-                            </button>
-                          )}
-                          {surface === "notebook" && seg.isNotebookSource && props.onReplaceNotebook && (
-                            <button
-                              className="btn small"
-                              onClick={() => props.onReplaceNotebook?.(seg.code)}
-                              title="Replace all cells with this notebook"
-                            >
-                              Replace notebook
-                            </button>
-                          )}
-                          {surface === "notebook" && !seg.isNotebookSource && props.onInsertCode && (
-                            <button
-                              className="btn small"
-                              onClick={() => props.onInsertCode?.(seg.lang, seg.code)}
-                              title="Insert as a new cell below the focused cell"
-                            >
-                              Add cell
-                            </button>
-                          )}
-                          {surface === "notebook" && !seg.isNotebookSource && props.onReplaceCode && (
-                            <button
-                              className="btn small"
-                              onClick={() => props.onReplaceCode?.(seg.lang, seg.code)}
-                              title="Replace the focused cell"
-                            >
-                              Replace cell
-                            </button>
-                          )}
-                          <button
-                            className="btn small"
-                            onClick={() => copyText(`${m.id}:c:${i}`, seg.code)}
-                          >
-                            {copiedId === `${m.id}:c:${i}` ? "Copied" : "Copy"}
-                          </button>
-                        </div>
-                        <pre>
-                          <code>{seg.code}</code>
-                        </pre>
-                      </div>
-                    ),
-                  )}
+                {m.text && (
+                  <GenieMessageBody
+                    id={m.id}
+                    text={m.text}
+                    surface={surface}
+                    hasSelection={props.hasSelection}
+                    copiedId={copiedId}
+                    onInsertCode={props.onInsertCode}
+                    onReplaceCode={props.onReplaceCode}
+                    onOpenNewTab={props.onOpenNewTab}
+                    onReplaceNotebook={props.onReplaceNotebook}
+                    onCopy={copyText}
+                  />
+                )}
 
                 {m.status === "streaming" && (
                   <div className="genie-status-row">
@@ -753,4 +812,4 @@ export function GeniePanel(props: {
       </form>
     </aside>
   );
-}
+});

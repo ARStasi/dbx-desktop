@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/databricks/databricks-sdk-go/service/catalog"
@@ -24,7 +25,11 @@ import (
 	"dbx-desktop/internal/volumes"
 )
 
-const transferTimeout = 30 * time.Minute
+const (
+	transferTimeout       = 30 * time.Minute
+	volumeTransferWorkers = 4
+	volumeDeleteWorkers   = 8
+)
 
 // VolumeState is the initial state loaded when opening the Volumes view.
 type VolumeState struct {
@@ -384,22 +389,35 @@ func (s *VolumeService) StatPath(profile, targetPath string) (string, error) {
 }
 
 func statPath(ctx context.Context, api *files.FilesAPI, clean string) (string, error) {
-	if _, err := api.GetMetadataByFilePath(ctx, clean); err == nil {
+	var (
+		fileErr error
+		dirErr  error
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, fileErr = api.GetMetadataByFilePath(ctx, clean)
+	}()
+	go func() {
+		defer wg.Done()
+		dirErr = api.GetDirectoryMetadataByDirectoryPath(ctx, clean)
+	}()
+	wg.Wait()
+
+	if fileErr == nil {
 		return "file", nil
-	} else if !isMissing(err) {
-		// Some workspaces return 400/404 when calling file HEAD on a directory; fall through to dir check.
-		if errDir := api.GetDirectoryMetadataByDirectoryPath(ctx, clean); errDir == nil {
-			return "dir", nil
-		}
-		return "", remoteErr(err)
 	}
-	if err := api.GetDirectoryMetadataByDirectoryPath(ctx, clean); err == nil {
+	if dirErr == nil {
 		return "dir", nil
-	} else if isMissing(err) {
-		return "", nil
-	} else {
-		return "", remoteErr(err)
 	}
+	if isMissing(fileErr) && isMissing(dirErr) {
+		return "", nil
+	}
+	if !isMissing(fileErr) {
+		return "", remoteErr(fileErr)
+	}
+	return "", remoteErr(dirErr)
 }
 
 // PreviewFile streams a bounded prefix of a volume file for Quick Look preview.
@@ -415,16 +433,18 @@ func (s *VolumeService) PreviewFile(profile, filePath string) (volumes.Preview, 
 	ctx, cancel := withTimeout()
 	defer cancel()
 
-	var totalSize int64
-	if meta, err := c.files.GetMetadataByFilePath(ctx, clean); err == nil && meta != nil {
-		totalSize = meta.ContentLength
-	}
-
 	name := path.Base(clean)
 	mime := volumes.ImageMIME(name)
 	limit := int64(volumes.MaxTextPreviewBytes)
+	var totalSize int64
+	// Only pre-check metadata for binary images so we can skip downloading
+	// images larger than MaxImagePreviewBytes. Text/CSV/JSON previews get
+	// ContentLength directly from DownloadByFilePath, saving an entire RTT.
 	if mime != "" && mime != "image/svg+xml" {
 		limit = int64(volumes.MaxImagePreviewBytes)
+		if meta, err := c.files.GetMetadataByFilePath(ctx, clean); err == nil && meta != nil {
+			totalSize = meta.ContentLength
+		}
 		if totalSize > limit {
 			return volumes.BuildPreview(clean, nil, totalSize, true), nil
 		}
@@ -657,6 +677,15 @@ func uniqueRemoteCopyPath(ctx context.Context, api *files.FilesAPI, destDir, nam
 		ext = path.Ext(name)
 		stem = strings.TrimSuffix(name, ext)
 	}
+	// List destination directory once instead of probing up to 100 candidates serially.
+	entries, err := listDir(ctx, api, destDir)
+	if err != nil {
+		return "", err
+	}
+	taken := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		taken[e.Name] = struct{}{}
+	}
 	for i := 1; i <= 100; i++ {
 		var cand string
 		if i == 1 {
@@ -664,13 +693,8 @@ func uniqueRemoteCopyPath(ctx context.Context, api *files.FilesAPI, destDir, nam
 		} else {
 			cand = fmt.Sprintf("%s copy %d%s", stem, i, ext)
 		}
-		full := destDir + "/" + cand
-		kind, err := statPath(ctx, api, full)
-		if err != nil {
-			return "", err
-		}
-		if kind == "" {
-			return full, nil
+		if _, exists := taken[cand]; !exists {
+			return destDir + "/" + cand, nil
 		}
 	}
 	return "", errors.New("could not pick a unique copy name")
@@ -723,19 +747,61 @@ func (s *VolumeService) copyRemoteDir(ctx context.Context, api *files.FilesAPI, 
 	if err != nil {
 		return err
 	}
+	var subDirs []VolumeEntry
+	var fileEntries []VolumeEntry
 	for _, e := range entries {
+		if e.IsDir {
+			subDirs = append(subDirs, e)
+		} else {
+			fileEntries = append(fileEntries, e)
+		}
+	}
+	if len(fileEntries) > 0 {
+		copyCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		workers := min(volumeTransferWorkers, len(fileEntries))
+		ch := make(chan VolumeEntry, len(fileEntries))
+		for _, e := range fileEntries {
+			ch <- e
+		}
+		close(ch)
+		var (
+			firstErr error
+			errOnce  sync.Once
+			wg       sync.WaitGroup
+		)
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for e := range ch {
+					if copyCtx.Err() != nil {
+						return
+					}
+					if err := copyRemoteFile(copyCtx, api, e.Path, dstDir+"/"+e.Name, overwrite); err != nil {
+						errOnce.Do(func() {
+							firstErr = err
+							cancel()
+						})
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		dst := dstDir + "/" + e.Name
-		if e.IsDir {
-			if err := s.copyRemoteDir(ctx, api, profile, transferID, kind, e.Path, dst, overwrite); err != nil {
-				return err
-			}
-		} else {
-			if err := copyRemoteFile(ctx, api, e.Path, dst, overwrite); err != nil {
-				return err
-			}
+	}
+	for _, e := range subDirs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := s.copyRemoteDir(ctx, api, profile, transferID, kind, e.Path, dstDir+"/"+e.Name, overwrite); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -812,7 +878,67 @@ func (s *VolumeService) deleteRemoteDir(ctx context.Context, api *files.FilesAPI
 	if err != nil {
 		return err
 	}
+	var subDirs []VolumeEntry
+	var fileEntries []VolumeEntry
 	for _, e := range entries {
+		if e.IsDir {
+			subDirs = append(subDirs, e)
+		} else {
+			fileEntries = append(fileEntries, e)
+		}
+	}
+	if len(fileEntries) > 0 {
+		delCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		workers := min(volumeDeleteWorkers, len(fileEntries))
+		ch := make(chan VolumeEntry, len(fileEntries))
+		for _, e := range fileEntries {
+			ch <- e
+		}
+		close(ch)
+		var (
+			firstErr error
+			errOnce  sync.Once
+			lastEmit atomic.Int64
+			wg       sync.WaitGroup
+		)
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for e := range ch {
+					if delCtx.Err() != nil {
+						return
+					}
+					if emit && transferID != "" {
+						now := time.Now().UnixMilli()
+						prev := lastEmit.Load()
+						if now-prev >= 100 && lastEmit.CompareAndSwap(prev, now) {
+							s.emitProgress(TransferProgress{
+								ID: transferID, Kind: "delete", Profile: profile, Status: "running",
+								CurrentItem: e.Name,
+							})
+						}
+					}
+					if err := api.DeleteByFilePath(delCtx, e.Path); err != nil && !isMissing(err) {
+						errOnce.Do(func() {
+							firstErr = remoteErr(err)
+							cancel()
+						})
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	for _, e := range subDirs {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -822,14 +948,8 @@ func (s *VolumeService) deleteRemoteDir(ctx context.Context, api *files.FilesAPI
 				CurrentItem: e.Name,
 			})
 		}
-		if e.IsDir {
-			if err := s.deleteRemoteDir(ctx, api, profile, transferID, e.Path, emit); err != nil {
-				return err
-			}
-		} else {
-			if err := api.DeleteByFilePath(ctx, e.Path); err != nil && !isMissing(err) {
-				return remoteErr(err)
-			}
+		if err := s.deleteRemoteDir(ctx, api, profile, transferID, e.Path, emit); err != nil {
+			return err
 		}
 	}
 	if err := api.DeleteDirectoryByDirectoryPath(ctx, dirPath); err != nil && !isMissing(err) {
@@ -1018,75 +1138,160 @@ func (s *VolumeService) UploadPaths(profile, destDir string, localPaths []string
 		}
 	}
 
-	for _, job := range jobs {
-		if ctx.Err() != nil {
-			out.Cancelled = true
+	// Pre-list target directories once when !overwrite instead of calling statPath per file.
+	var existingByDir map[string]map[string]struct{}
+	if !overwrite && len(jobs) > 0 {
+		dirSet := map[string]struct{}{}
+		for _, job := range jobs {
+			dirSet[path.Dir(job.remotePath)] = struct{}{}
+		}
+		existingByDir = make(map[string]map[string]struct{}, len(dirSet))
+		var dirMu sync.Mutex
+		dirCh := make(chan string, len(dirSet))
+		for d := range dirSet {
+			dirCh <- d
+		}
+		close(dirCh)
+		workers := min(volumeTransferWorkers, len(dirSet))
+		var dirWg sync.WaitGroup
+		dirWg.Add(workers)
+		for range workers {
+			go func() {
+				defer dirWg.Done()
+				for d := range dirCh {
+					if ctx.Err() != nil {
+						return
+					}
+					if entries, err := listDir(ctx, c.files, d); err == nil {
+						names := make(map[string]struct{}, len(entries))
+						for _, e := range entries {
+							names[e.Name] = struct{}{}
+						}
+						dirMu.Lock()
+						existingByDir[d] = names
+						dirMu.Unlock()
+					}
+				}
+			}()
+		}
+		dirWg.Wait()
+	}
+
+	var (
+		filesDone atomic.Int64
+		bytesDone atomic.Int64
+		skipped   atomic.Int64
+		lastEmit  atomic.Int64
+		resMu     sync.Mutex
+	)
+	emitUpload := func(item string, force bool) {
+		now := time.Now().UnixMilli()
+		prev := lastEmit.Load()
+		if !force && now-prev < 100 {
+			return
+		}
+		if force || lastEmit.CompareAndSwap(prev, now) {
 			s.emitProgress(TransferProgress{
-				ID: transferID, Kind: "upload", Profile: profile, Status: "cancelled",
-				CurrentItem: job.display, FilesDone: out.FilesDone, FilesTotal: len(jobs),
-				BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: cleanDest,
+				ID: transferID, Kind: "upload", Profile: profile, Status: "running",
+				CurrentItem: item, FilesDone: int(filesDone.Load()), FilesTotal: len(jobs),
+				BytesDone: bytesDone.Load(), BytesTotal: totalBytes, DestPath: cleanDest,
 			})
-			return out, nil
 		}
+	}
 
-		if !overwrite {
-			if kind, err := statPath(ctx, c.files, job.remotePath); err == nil && kind != "" {
-				out.Skipped++
-				out.BytesDone += job.size
-				continue
-			}
+	if len(jobs) > 0 {
+		workers := min(volumeTransferWorkers, len(jobs))
+		jobCh := make(chan uploadFileJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
 		}
+		close(jobCh)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for job := range jobCh {
+					if ctx.Err() != nil {
+						return
+					}
+					if !overwrite {
+						parent := path.Dir(job.remotePath)
+						if names, ok := existingByDir[parent]; ok {
+							if _, exists := names[path.Base(job.remotePath)]; exists {
+								skipped.Add(1)
+								bytesDone.Add(job.size)
+								continue
+							}
+						} else if kind, err := statPath(ctx, c.files, job.remotePath); err == nil && kind != "" {
+							skipped.Add(1)
+							bytesDone.Add(job.size)
+							continue
+						}
+					}
 
+					emitUpload(job.display, false)
+
+					f, err := os.Open(job.localPath)
+					if err != nil {
+						resMu.Lock()
+						out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", job.display, cleanFileErr(err)))
+						resMu.Unlock()
+						continue
+					}
+					var prevRead int64
+					pr := &progressReadSeeker{
+						f: f,
+						onProgress: func(read int64) {
+							delta := read - prevRead
+							prevRead = read
+							if delta != 0 {
+								bytesDone.Add(delta)
+							}
+							emitUpload(job.display, false)
+						},
+					}
+					upErr := c.files.Upload(ctx, files.UploadRequest{
+						FilePath:        job.remotePath,
+						Contents:        pr,
+						Overwrite:       overwrite,
+						ForceSendFields: []string{"Overwrite"},
+					})
+					f.Close()
+					if upErr != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						if prevRead != 0 {
+							bytesDone.Add(-prevRead)
+						}
+						resMu.Lock()
+						out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", job.display, remoteErr(upErr)))
+						resMu.Unlock()
+						continue
+					}
+					if rem := job.size - prevRead; rem != 0 {
+						bytesDone.Add(rem)
+					}
+					filesDone.Add(1)
+					emitUpload(job.display, false)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	out.FilesDone = int(filesDone.Load())
+	out.BytesDone = bytesDone.Load()
+	out.Skipped = int(skipped.Load())
+	if ctx.Err() != nil {
+		out.Cancelled = true
 		s.emitProgress(TransferProgress{
-			ID: transferID, Kind: "upload", Profile: profile, Status: "running",
-			CurrentItem: job.display, FilesDone: out.FilesDone, FilesTotal: len(jobs),
+			ID: transferID, Kind: "upload", Profile: profile, Status: "cancelled",
+			FilesDone: out.FilesDone, FilesTotal: len(jobs),
 			BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: cleanDest,
 		})
-
-		f, err := os.Open(job.localPath)
-		if err != nil {
-			out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", job.display, cleanFileErr(err)))
-			continue
-		}
-		baseBytes := out.BytesDone
-		var lastEmit time.Time
-		pr := &progressReadSeeker{
-			f: f,
-			onProgress: func(read int64) {
-				now := time.Now()
-				if now.Sub(lastEmit) < 120*time.Millisecond {
-					return
-				}
-				lastEmit = now
-				s.emitProgress(TransferProgress{
-					ID: transferID, Kind: "upload", Profile: profile, Status: "running",
-					CurrentItem: job.display, FilesDone: out.FilesDone, FilesTotal: len(jobs),
-					BytesDone: baseBytes + read, BytesTotal: totalBytes, DestPath: cleanDest,
-				})
-			},
-		}
-		upErr := c.files.Upload(ctx, files.UploadRequest{
-			FilePath:        job.remotePath,
-			Contents:        pr,
-			Overwrite:       overwrite,
-			ForceSendFields: []string{"Overwrite"},
-		})
-		f.Close()
-		if upErr != nil {
-			if ctx.Err() != nil {
-				out.Cancelled = true
-				s.emitProgress(TransferProgress{
-					ID: transferID, Kind: "upload", Profile: profile, Status: "cancelled",
-					CurrentItem: job.display, FilesDone: out.FilesDone, FilesTotal: len(jobs),
-					BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: cleanDest,
-				})
-				return out, nil
-			}
-			out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", job.display, remoteErr(upErr)))
-			continue
-		}
-		out.FilesDone++
-		out.BytesDone += job.size
+		return out, nil
 	}
 
 	status := "done"
@@ -1237,32 +1442,73 @@ func (s *VolumeService) DownloadItemsToDir(profile string, items []VolumeItemRef
 		}
 	}
 
-	for _, job := range jobs {
-		if ctx.Err() != nil {
-			out.Cancelled = true
-			s.emitProgress(TransferProgress{
-				ID: transferID, Kind: "download", Profile: profile, Status: "cancelled",
-				CurrentItem: job.display, FilesDone: out.FilesDone, FilesTotal: len(jobs),
-				BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: localDir,
-			})
-			return out, nil
-		}
-		n, dlErr := s.downloadOneFile(ctx, c.files, profile, transferID, job.remotePath, job.localPath, job.display, out.FilesDone, len(jobs), out.BytesDone, totalBytes)
+	var (
+		dlFilesDone atomic.Int64
+		dlBytesDone atomic.Int64
+		dlLastEmit  atomic.Int64
+		dlResMu     sync.Mutex
+	)
+	if len(jobs) == 1 {
+		job := jobs[0]
+		n, dlErr := s.downloadOneFile(ctx, c.files, profile, transferID, job.remotePath, job.localPath, job.display, 0, 1, 0, totalBytes)
 		if dlErr != nil {
 			if ctx.Err() != nil {
 				out.Cancelled = true
 				s.emitProgress(TransferProgress{
 					ID: transferID, Kind: "download", Profile: profile, Status: "cancelled",
-					CurrentItem: job.display, FilesDone: out.FilesDone, FilesTotal: len(jobs),
-					BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: localDir,
+					CurrentItem: job.display, FilesDone: 0, FilesTotal: 1,
+					BytesDone: 0, BytesTotal: totalBytes, DestPath: localDir,
 				})
 				return out, nil
 			}
 			out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", job.display, dlErr))
-			continue
+		} else {
+			out.FilesDone = 1
+			out.BytesDone = n
 		}
-		out.FilesDone++
-		out.BytesDone += n
+	} else if len(jobs) > 1 {
+		workers := min(volumeTransferWorkers, len(jobs))
+		jobCh := make(chan downloadFileJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
+		}
+		close(jobCh)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for job := range jobCh {
+					if ctx.Err() != nil {
+						return
+					}
+					n, dlErr := s.downloadOneFileShared(ctx, c.files, profile, transferID, job.remotePath, job.localPath, job.display, localDir, len(jobs), totalBytes, &dlFilesDone, &dlBytesDone, &dlLastEmit)
+					if dlErr != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						dlResMu.Lock()
+						out.Errors = append(out.Errors, fmt.Sprintf("%s: %v", job.display, dlErr))
+						dlResMu.Unlock()
+						continue
+					}
+					_ = n
+					dlFilesDone.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		out.FilesDone = int(dlFilesDone.Load())
+		out.BytesDone = dlBytesDone.Load()
+		if ctx.Err() != nil {
+			out.Cancelled = true
+			s.emitProgress(TransferProgress{
+				ID: transferID, Kind: "download", Profile: profile, Status: "cancelled",
+				FilesDone: out.FilesDone, FilesTotal: len(jobs),
+				BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: localDir,
+			})
+			return out, nil
+		}
 	}
 
 	status := "done"
@@ -1277,6 +1523,76 @@ func (s *VolumeService) DownloadItemsToDir(profile string, items []VolumeItemRef
 		BytesDone: out.BytesDone, BytesTotal: totalBytes, DestPath: localDir, Error: errMsg,
 	})
 	return out, nil
+}
+
+func (s *VolumeService) downloadOneFileShared(
+	ctx context.Context,
+	api *files.FilesAPI,
+	profile, transferID, remotePath, localPath, display, destDir string,
+	filesTotal int,
+	totalBytes int64,
+	filesDone, bytesDone, lastEmit *atomic.Int64,
+) (int64, error) {
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		return 0, cleanFileErr(err)
+	}
+	resp, err := api.DownloadByFilePath(ctx, remotePath)
+	if err != nil {
+		return 0, remoteErr(err)
+	}
+	defer resp.Contents.Close()
+
+	partPath := localPath + ".dbx-part"
+	f, err := os.Create(partPath)
+	if err != nil {
+		return 0, cleanFileErr(err)
+	}
+	var written int64
+	buf := make([]byte, 64<<10)
+	for {
+		if ctx.Err() != nil {
+			f.Close()
+			os.Remove(partPath)
+			return written, ctx.Err()
+		}
+		nr, rerr := resp.Contents.Read(buf)
+		if nr > 0 {
+			nw, werr := f.Write(buf[:nr])
+			written += int64(nw)
+			bytesDone.Add(int64(nw))
+			if werr != nil {
+				f.Close()
+				os.Remove(partPath)
+				return written, cleanFileErr(werr)
+			}
+			now := time.Now().UnixMilli()
+			prev := lastEmit.Load()
+			if now-prev >= 100 && lastEmit.CompareAndSwap(prev, now) {
+				s.emitProgress(TransferProgress{
+					ID: transferID, Kind: "download", Profile: profile, Status: "running",
+					CurrentItem: display, FilesDone: int(filesDone.Load()), FilesTotal: filesTotal,
+					BytesDone: bytesDone.Load(), BytesTotal: totalBytes, DestPath: destDir,
+				})
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			f.Close()
+			os.Remove(partPath)
+			return written, remoteErr(rerr)
+		}
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(partPath)
+		return written, cleanFileErr(err)
+	}
+	if err := os.Rename(partPath, localPath); err != nil {
+		os.Remove(partPath)
+		return written, cleanFileErr(err)
+	}
+	return written, nil
 }
 
 func (s *VolumeService) downloadOneFile(

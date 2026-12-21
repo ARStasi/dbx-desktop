@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ProjectService, type CheckPlan, type ProjectDetail } from "../../bindings/dbx-desktop";
 import { connectWorkspace } from "../workspaces/connectionStore";
-import { loadCapabilities, useAllCapabilities } from "../access/useCapabilities";
+import { loadCapabilities, useCapabilityRecord } from "../access/useCapabilities";
 import { Modal } from "../dialogs";
 import { errorText, openExternal } from "../lib";
 
@@ -24,7 +24,7 @@ export function ChecksDialog({
   const [schema, setSchema] = useState(false);
   const [running, setRunning] = useState("");
   const [version, refresh] = useState(0);
-  const access = useAllCapabilities()[profile];
+  const access = useCapabilityRecord(profile);
   const caps = access?.caps;
   const scope = {
     profile,

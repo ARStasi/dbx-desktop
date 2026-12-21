@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -133,29 +134,58 @@ type WorkflowRun struct {
 var (
 	scpRemoteRe = regexp.MustCompile(`^(?:[^@]+@)?([^:]+):(.+)$`)
 	verRe       = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?)`)
+	ghAccountRe = regexp.MustCompile(`account\s+([^\s(]+)`)
+
+	toolPathMu    sync.RWMutex
+	cachedGitPath string
+	cachedGHPath  string
 )
 
-// FindGit locates the git binary.
+// FindGit locates the git binary, caching the resolved path once found.
 func FindGit() string {
-	if p, err := exec.LookPath("git"); err == nil {
+	toolPathMu.RLock()
+	p := cachedGitPath
+	toolPathMu.RUnlock()
+	if p != "" && isFile(p) {
 		return p
 	}
-	for _, p := range gitCandidates() {
-		if isFile(p) {
-			return p
+	if p, err := exec.LookPath("git"); err == nil {
+		toolPathMu.Lock()
+		cachedGitPath = p
+		toolPathMu.Unlock()
+		return p
+	}
+	for _, c := range gitCandidates() {
+		if isFile(c) {
+			toolPathMu.Lock()
+			cachedGitPath = c
+			toolPathMu.Unlock()
+			return c
 		}
 	}
 	return ""
 }
 
-// FindGH locates the GitHub CLI binary.
+// FindGH locates the GitHub CLI binary, caching the resolved path once found.
 func FindGH() string {
-	if p, err := exec.LookPath("gh"); err == nil {
+	toolPathMu.RLock()
+	p := cachedGHPath
+	toolPathMu.RUnlock()
+	if p != "" && isFile(p) {
 		return p
 	}
-	for _, p := range ghCandidates() {
-		if isFile(p) {
-			return p
+	if p, err := exec.LookPath("gh"); err == nil {
+		toolPathMu.Lock()
+		cachedGHPath = p
+		toolPathMu.Unlock()
+		return p
+	}
+	for _, c := range ghCandidates() {
+		if isFile(c) {
+			toolPathMu.Lock()
+			cachedGHPath = c
+			toolPathMu.Unlock()
+			return c
 		}
 	}
 	return ""
@@ -230,38 +260,52 @@ func ParseRemoteURL(name, raw string) RemoteInfo {
 // DetectTools checks git and gh availability and auth status for targetHost.
 func DetectTools(ctx context.Context, targetHost string) ToolStatus {
 	ts := ToolStatus{GHHost: targetHost}
-	if gitPath := FindGit(); gitPath != "" {
+	gitPath := FindGit()
+	ghPath := FindGH()
+
+	var wg sync.WaitGroup
+	if gitPath != "" {
 		ts.GitFound = true
-		if out, err := runQuick(ctx, "", gitPath, "--version"); err == nil {
-			if m := verRe.FindStringSubmatch(out); m != nil {
-				ts.GitVersion = m[1]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out, err := runQuick(ctx, "", gitPath, "--version"); err == nil {
+				if m := verRe.FindStringSubmatch(out); m != nil {
+					ts.GitVersion = m[1]
+				}
 			}
-		}
+		}()
 	}
-	if ghPath := FindGH(); ghPath != "" {
+	if ghPath != "" {
 		ts.GHFound = true
-		if out, err := runQuick(ctx, "", ghPath, "--version"); err == nil {
-			if m := verRe.FindStringSubmatch(out); m != nil {
-				ts.GHVersion = m[1]
-			}
-		}
 		host := targetHost
 		if host == "" {
 			host = "github.com"
 		}
 		ts.GHHost = host
-		args := []string{"auth", "status", "--hostname", host}
-		if out, err := runQuick(ctx, "", ghPath, args...); err == nil {
-			ts.GHAuthenticated = true
-			ts.GHUser = extractGHUser(out)
-		}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if out, err := runQuick(ctx, "", ghPath, "--version"); err == nil {
+				if m := verRe.FindStringSubmatch(out); m != nil {
+					ts.GHVersion = m[1]
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if out, err := runQuick(ctx, "", ghPath, "auth", "status", "--hostname", host); err == nil {
+				ts.GHAuthenticated = true
+				ts.GHUser = extractGHUser(out)
+			}
+		}()
 	}
+	wg.Wait()
 	return ts
 }
 
 func extractGHUser(out string) string {
-	re := regexp.MustCompile(`account\s+([^\s(]+)`)
-	if m := re.FindStringSubmatch(out); m != nil {
+	if m := ghAccountRe.FindStringSubmatch(out); m != nil {
 		return m[1]
 	}
 	return ""
@@ -285,27 +329,7 @@ func InitRepo(ctx context.Context, dir, defaultBranch string) error {
 	return nil
 }
 
-// Status returns the complete Git status, remote metadata, and recent commits.
-func Status(ctx context.Context, dir string) (RepoStatus, error) {
-	st := RepoStatus{
-		Changes:       []FileChange{},
-		RecentCommits: []CommitSummary{},
-	}
-	if FindGit() == "" {
-		return st, nil
-	}
-	top, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return st, nil
-	}
-	st.IsRepo = true
-	st.Root = strings.TrimSpace(top)
-
-	// Porcelain v2 gives branch, upstream, ahead/behind, and file status cleanly.
-	out, err := runGit(ctx, dir, "status", "--porcelain=v2", "--branch", "-uall")
-	if err != nil {
-		return st, err
-	}
+func parsePorcelainStatus(st *RepoStatus, out string) {
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
@@ -346,20 +370,95 @@ func Status(ctx context.Context, dir string) (RepoStatus, error) {
 		}
 	}
 	st.Clean = len(st.Changes) == 0
+}
 
-	// Remote info (prefer origin, fallback to first remote).
+// Remote returns whether dir is inside a Git repo and its primary remote (preferring origin).
+// Avoids scanning the working tree or reading git log.
+func Remote(ctx context.Context, dir string) (RemoteInfo, bool) {
+	if FindGit() == "" {
+		return RemoteInfo{}, false
+	}
 	if remoteURL, err := runGit(ctx, dir, "remote", "get-url", "origin"); err == nil && strings.TrimSpace(remoteURL) != "" {
-		st.Remote = ParseRemoteURL("origin", remoteURL)
-	} else if remotesOut, err := runGit(ctx, dir, "remote"); err == nil {
-		if first := strings.Fields(remotesOut); len(first) > 0 {
-			if u, err := runGit(ctx, dir, "remote", "get-url", first[0]); err == nil {
-				st.Remote = ParseRemoteURL(first[0], u)
-			}
+		return ParseRemoteURL("origin", remoteURL), true
+	}
+	remotesOut, err := runGit(ctx, dir, "remote")
+	if err != nil {
+		return RemoteInfo{}, false
+	}
+	if first := strings.Fields(remotesOut); len(first) > 0 {
+		if u, err := runGit(ctx, dir, "remote", "get-url", first[0]); err == nil {
+			return ParseRemoteURL(first[0], u), true
 		}
 	}
+	return RemoteInfo{}, true
+}
+
+// QuickStatus returns IsRepo, Branch, Upstream, Ahead/Behind, Changes, and Clean
+// in a single git subprocess (skipping rev-parse, remote, and log).
+func QuickStatus(ctx context.Context, dir string) (RepoStatus, error) {
+	st := RepoStatus{
+		Changes:       []FileChange{},
+		RecentCommits: []CommitSummary{},
+	}
+	if FindGit() == "" {
+		return st, nil
+	}
+	out, err := runGit(ctx, dir, "status", "--porcelain=v2", "--branch", "-uall")
+	if err != nil {
+		return st, nil
+	}
+	st.IsRepo = true
+	parsePorcelainStatus(&st, out)
+	return st, nil
+}
+
+// Status returns the complete Git status, remote metadata, and recent commits.
+func Status(ctx context.Context, dir string) (RepoStatus, error) {
+	st := RepoStatus{
+		Changes:       []FileChange{},
+		RecentCommits: []CommitSummary{},
+	}
+	if FindGit() == "" {
+		return st, nil
+	}
+	top, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return st, nil
+	}
+	st.IsRepo = true
+	st.Root = strings.TrimSpace(top)
+
+	var (
+		statusOut string
+		statusErr error
+		remoteInf RemoteInfo
+		logOut    string
+		logErr    error
+		wg        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		statusOut, statusErr = runGit(ctx, dir, "status", "--porcelain=v2", "--branch", "-uall")
+	}()
+	go func() {
+		defer wg.Done()
+		remoteInf, _ = Remote(ctx, dir)
+	}()
+	go func() {
+		defer wg.Done()
+		logOut, logErr = runGit(ctx, dir, "log", "-n", "12", "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s")
+	}()
+	wg.Wait()
+
+	if statusErr != nil {
+		return st, statusErr
+	}
+	parsePorcelainStatus(&st, statusOut)
+	st.Remote = remoteInf
 
 	// Recent commits (best effort; fresh repos have no commits yet).
-	if logOut, err := runGit(ctx, dir, "log", "-n", "12", "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s"); err == nil {
+	if logErr == nil {
 		for _, line := range strings.Split(strings.TrimSpace(logOut), "\n") {
 			if line == "" {
 				continue

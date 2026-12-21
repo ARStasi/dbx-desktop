@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import {
   NotebookService,
@@ -240,6 +240,26 @@ export function NotebookView(props: {
   sessionsRef.current = sessions;
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const editors = useRef(new Map<string, CellEditorHandle>());
+  const editorRefCallbacks = useRef(new Map<string, (h: CellEditorHandle | null) => void>());
+  const getEditorRef = useCallback((cellId: string) => {
+    let cb = editorRefCallbacks.current.get(cellId);
+    if (!cb) {
+      cb = (h: CellEditorHandle | null) => {
+        if (h) {
+          editors.current.set(cellId, h);
+          if (pendingFocus.current?.id === cellId) pendingFocus.current = null;
+        } else {
+          editors.current.delete(cellId);
+        }
+      };
+      editorRefCallbacks.current.set(cellId, cb);
+    }
+    return cb;
+  }, []);
+  const completionScope = useMemo(
+    () => ({ workspace: ws, authEpoch: props.authEpoch }),
+    [ws, props.authEpoch],
+  );
   /** Notebooks confirmed to run on a production cluster: "path\ncluster". */
   const prodOk = useRef(new Set<string>());
   /** Bumped per notebook by Stop, which ends every run chain started before it. */
@@ -447,12 +467,15 @@ export function NotebookView(props: {
         ts.map((t) => {
           if (t.path !== path) return t;
           const cells = fn(t.cells);
-          const changed = serializeNotebook(cells) !== t.saved;
+          // Avoid serializing the entire notebook on every keystroke once the
+          // tab is already marked dirty (and remote unsaved if applicable).
+          const alreadyDirty = t.dirty && (!t.remote || t.remote.unsaved);
+          const changed = alreadyDirty ? true : serializeNotebook(cells) !== t.saved;
           return {
             ...t,
             cells,
             dirty: changed || t.dirty,
-            remote: t.remote && changed ? { ...t.remote, unsaved: true } : t.remote,
+            remote: t.remote && changed ? (t.remote.unsaved ? t.remote : { ...t.remote, unsaved: true }) : t.remote,
           };
         }),
       );
@@ -1510,7 +1533,7 @@ export function NotebookView(props: {
           onOpenVolume={props.onOpenVolume}
         />
         {side === "outline" && enabled("D4") && (activeTab ? <Outline
-          key={JSON.stringify([activeTab.path, sessionCluster, activeTab.cells.map(c=>runs[c.id]?.runId),scriptRun?.runId])}
+          key={JSON.stringify([activeTab.path, sessionCluster])}
           profile={profile} path={activeTab.path} session={sessionCluster} runs={runs}
           cells={activeTab.format === "notebook" ? activeTab.cells : [{id:scriptRunKey(activeTab.path),title:activeTab.name,source:activeTab.scriptContent}]}
           onSelect={id=>{
@@ -2070,15 +2093,8 @@ export function NotebookView(props: {
                         </div>
                       ) : (
                         <CellEditor
-                          completion={{ workspace: ws, authEpoch: props.authEpoch }}
-                          ref={(h) => {
-                            if (h) {
-                              editors.current.set(cell.id, h);
-                              if (pendingFocus.current?.id === cell.id) pendingFocus.current = null;
-                            } else {
-                              editors.current.delete(cell.id);
-                            }
-                          }}
+                          completion={completionScope}
+                          ref={getEditorRef(cell.id)}
                           initial={cell.source}
                           autoFocus={pendingFocus.current?.id === cell.id ? pendingFocus.current.where : undefined}
                           onChange={(text) => setCellSource(path, cell.id, text)}

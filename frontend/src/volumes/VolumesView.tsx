@@ -12,8 +12,9 @@ import {
 } from "../../bindings/dbx-desktop";
 import { ConfirmDialog } from "../dialogs";
 import { errorText, openExternal, relativeTime } from "../lib";
-import { useCatalogStore } from "../sql/catalogStore";
+import { useCatalogVisiblePrefs } from "../sql/catalogStore";
 import { effectiveSecurity } from "../workspaces/model";
+import "./volumes.css";
 import { VolIcon } from "./Icons";
 import {
   databricksVolumeUrl,
@@ -68,13 +69,13 @@ export function VolumesView(props: {
   const sec = effectiveSecurity(ws.meta);
   const isProd = sec.confirmWrites || ws.meta.prod;
   const isReadOnly = sec.readOnly;
-  const catalogSnap = useCatalogStore(profile, props.authEpoch ?? 0);
+  const storeVisibleCatalogs = useCatalogVisiblePrefs(profile, props.authEpoch ?? 0);
 
   const [ready, setReady] = useState(false);
   const [defaultVolume, setDefaultVolume] = useState("");
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [stateVisibleCatalogs, setStateVisibleCatalogs] = useState<string[]>([]);
-  const visibleCatalogs = catalogSnap.prefsLoaded ? catalogSnap.prefs.visible : stateVisibleCatalogs;
+  const visibleCatalogs = storeVisibleCatalogs ?? stateVisibleCatalogs;
   const openPathRef = useRef(props.openPath);
   openPathRef.current = props.openPath;
   const handledOpenPathRef = useRef("");
@@ -166,20 +167,45 @@ export function VolumesView(props: {
     };
   }, [profile]);
 
-  // Listen to backend transfer progress events for this workspace.
+  // Listen to backend transfer progress events for this workspace, coalescing
+  // rapid progress chunks into one state update per animation frame.
   useEffect(() => {
+    const pending = new Map<string, TransferProgress>();
+    let rafId = 0;
+    const flush = () => {
+      rafId = 0;
+      if (pending.size === 0) return;
+      const updates = Array.from(pending.values());
+      pending.clear();
+      setTransfers((prev) => {
+        let next = prev;
+        for (const p of updates) {
+          const idx = next.findIndex((x) => x.id === p.id);
+          if (idx === -1) {
+            next = [...next.slice(-4), p];
+          } else {
+            if (next === prev) next = [...prev];
+            next[idx] = p;
+          }
+        }
+        return next;
+      });
+    };
     const off = Events.On("volume-transfer", (ev: { data: unknown }) => {
       const p = ev.data as TransferProgress | undefined;
       if (!p || !p.id || p.profile !== profile) return;
-      setTransfers((prev) => {
-        const idx = prev.findIndex((x) => x.id === p.id);
-        if (idx === -1) return [...prev.slice(-4), p];
-        const next = [...prev];
-        next[idx] = p;
-        return next;
-      });
+      pending.set(p.id, p);
+      if (p.status !== "running") {
+        if (rafId) cancelAnimationFrame(rafId);
+        flush();
+      } else if (!rafId) {
+        rafId = requestAnimationFrame(flush);
+      }
     });
-    return () => off();
+    return () => {
+      off();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [profile]);
 
   const loadDirectory = useCallback(

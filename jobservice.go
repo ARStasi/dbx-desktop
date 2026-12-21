@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/databricks/databricks-sdk-go/apierr"
@@ -245,14 +246,29 @@ func (s *WorkspaceService) JobActivity(ctx context.Context, scope JobScope, q Jo
 			out.Rows = append(out.Rows, JobRow{ID: fmt.Sprint(r.RunId), JobID: fmt.Sprint(r.JobId), Name: r.RunName, Owner: r.CreatorUserName, State: runState(r.State), Active: activeJob(r.State), Start: r.StartTime, End: r.EndTime, Attempt: r.AttemptNumber, Schedule: jobSchedule(r.Schedule)})
 		}
 	case "jobs":
-		var page jobs.ListJobsResponse
-		if err = jobPage(ctx, c, "/api/2.2/jobs/list", jobs.ListJobsRequest{Limit: 25, PageToken: q.Token}, &page); err != nil {
-			return out, jobReadError(err)
+		var (
+			page      jobs.ListJobsResponse
+			jobsErr   error
+			recent    jobs.ListRunsResponse
+			recentErr error
+			wg        sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			jobsErr = jobPage(ctx, c, "/api/2.2/jobs/list", jobs.ListJobsRequest{Limit: 25, PageToken: q.Token}, &page)
+		}()
+		go func() {
+			defer wg.Done()
+			recentErr = jobPage(ctx, c, "/api/2.2/jobs/runs/list", runs, &recent)
+		}()
+		wg.Wait()
+		if jobsErr != nil {
+			return out, jobReadError(jobsErr)
 		}
 		out.Next = page.NextPageToken
-		var recent jobs.ListRunsResponse
-		if err = jobPage(ctx, c, "/api/2.2/jobs/runs/list", runs, &recent); err != nil {
-			out.Note = "Recent activity unavailable. " + jobReadError(err).Error()
+		if recentErr != nil {
+			out.Note = "Recent activity unavailable. " + jobReadError(recentErr).Error()
 		} else if recent.NextPageToken != "" {
 			out.Note = "Activity covers the latest 25 workspace runs in this period. Open a job for its history."
 		}
@@ -383,15 +399,29 @@ func (s *WorkspaceService) InspectJob(ctx context.Context, scope JobScope, id st
 	if !pipelineID.MatchString(id) {
 		return JobDetail{}, errors.New("Invalid pipeline ID.")
 	}
-	api := pipelines.NewPipelines(c.api)
-	p, err := api.GetByPipelineId(ctx, id)
-	if err != nil {
-		return JobDetail{}, jobReadError(err)
+	var (
+		p       *pipelines.GetPipelineResponse
+		pErr    error
+		history pipelines.ListUpdatesResponse
+		hErr    error
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		p, pErr = c.pipelines.GetByPipelineId(ctx, id)
+	}()
+	go func() {
+		defer wg.Done()
+		hErr = jobPage(ctx, c, "/api/2.0/pipelines/"+id+"/updates", pipelines.ListUpdatesRequest{MaxResults: 25}, &history)
+	}()
+	wg.Wait()
+	if pErr != nil {
+		return JobDetail{}, jobReadError(pErr)
 	}
 	out := JobDetail{Row: JobRow{ID: id, Name: p.Name, Owner: p.CreatorUserName, State: string(p.State), Active: p.State == "RUNNING" || p.State == "STARTING"}, FetchedAt: time.Now().UnixMilli()}
-	var history pipelines.ListUpdatesResponse
-	if err = jobPage(ctx, c, "/api/2.0/pipelines/"+id+"/updates", pipelines.ListUpdatesRequest{MaxResults: 25}, &history); err != nil {
-		out.Message = "Update history unavailable. " + jobReadError(err).Error()
+	if hErr != nil {
+		out.Message = "Update history unavailable. " + jobReadError(hErr).Error()
 		for _, u := range p.LatestUpdates {
 			at, _ := time.Parse(time.RFC3339, u.CreationTime)
 			out.Attempts = append(out.Attempts, JobAttempt{ID: u.UpdateId, State: string(u.State), Start: at.UnixMilli()})
@@ -469,26 +499,53 @@ func (s *WorkspaceService) InspectJobTask(ctx context.Context, scope JobScope, i
 	if task == nil {
 		return out, errors.New("This task attempt is unavailable. Refresh the run.")
 	}
-	if p := taskSource(*task); p != "" {
-		st, e := c.workspace.GetStatus(ctx, workspace.GetStatusRequest{Path: p})
-		if e == nil && st.Path == p && ((st.ObjectType == workspace.ObjectTypeNotebook && st.Language == workspace.LanguagePython) || (st.ObjectType == workspace.ObjectTypeFile && strings.HasSuffix(p, ".py"))) {
-			out.Source = p
-			out.SourceNote = "Verified workspace path. The local copy or current revision may differ from this attempt."
-		}
+	var (
+		srcPath    = taskSource(*task)
+		st         *workspace.ObjectInfo
+		stErr      error
+		runOut     *jobs.RunOutput
+		outErr     error
+		history    jobs.ListRunsResponse
+		historyErr error
+		hasHistory = r.JobId > 0 && r.StartTime > 0
+		wg         sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runOut, outErr = c.jobs.GetRunOutputByRunId(ctx, task.RunId)
+	}()
+	if srcPath != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, stErr = c.workspace.GetStatus(ctx, workspace.GetStatusRequest{Path: srcPath})
+		}()
 	}
-	o, err := c.jobs.GetRunOutputByRunId(ctx, task.RunId)
-	if err != nil {
-		out.OutputError = jobReadError(err).Error()
-	} else {
-		out.Error = jobExcerpt(o.Error, 2000)
-		excerpt := strings.TrimSpace(o.ErrorTrace + "\n" + o.Logs)
+	if hasHistory {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			historyErr = jobPage(ctx, c, "/api/2.2/jobs/runs/list", jobs.ListRunsRequest{JobId: r.JobId, CompletedOnly: true, StartTimeTo: r.StartTime - 1, ExpandTasks: true, Limit: 25}, &history)
+		}()
+	}
+	wg.Wait()
+
+	if srcPath != "" && stErr == nil && st != nil && st.Path == srcPath && ((st.ObjectType == workspace.ObjectTypeNotebook && st.Language == workspace.LanguagePython) || (st.ObjectType == workspace.ObjectTypeFile && strings.HasSuffix(srcPath, ".py"))) {
+		out.Source = srcPath
+		out.SourceNote = "Verified workspace path. The local copy or current revision may differ from this attempt."
+	}
+	if outErr != nil {
+		out.OutputError = jobReadError(outErr).Error()
+	} else if runOut != nil {
+		out.Error = jobExcerpt(runOut.Error, 2000)
+		excerpt := strings.TrimSpace(runOut.ErrorTrace + "\n" + runOut.Logs)
 		out.Logs = jobExcerpt(excerpt, 8192)
-		out.Truncated = o.LogsTruncated || len(excerpt) > 8192
+		out.Truncated = runOut.LogsTruncated || len(excerpt) > 8192
 	}
-	if r.JobId > 0 && r.StartTime > 0 {
-		var history jobs.ListRunsResponse
-		if err = jobPage(ctx, c, "/api/2.2/jobs/runs/list", jobs.ListRunsRequest{JobId: r.JobId, CompletedOnly: true, StartTimeTo: r.StartTime - 1, ExpandTasks: true, Limit: 25}, &history); err != nil {
-			out.HistoryNote = jobReadError(err).Error()
+	if hasHistory {
+		if historyErr != nil {
+			out.HistoryNote = jobReadError(historyErr).Error()
 		} else {
 			for _, run := range history.Runs {
 				for _, t := range run.Tasks {

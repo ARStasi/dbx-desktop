@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"dbx-desktop/internal/projects"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -147,9 +149,22 @@ func (s *ProjectService) NotebookDiff(ctx context.Context, id, rel string, stage
 		return string(b), nil
 	}
 	if staged {
-		out.Before, err = read("HEAD")
-		if err == nil {
-			out.After, err = read("")
+		var beforeErr, afterErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			out.Before, beforeErr = read("HEAD")
+		}()
+		go func() {
+			defer wg.Done()
+			out.After, afterErr = read("")
+		}()
+		wg.Wait()
+		if beforeErr != nil {
+			err = beforeErr
+		} else {
+			err = afterErr
 		}
 	} else {
 		out.Before, err = read("")
@@ -183,6 +198,135 @@ type PythonSymbol struct {
 	Line int    `json:"line"`
 }
 
+// pyAnalysisWorker keeps a single lazily-started isolated Python (-I -B) worker
+// alive so InspectPython avoids cold-starting Python and importing jedi on
+// every editor diagnostic/completion request.
+type pyAnalysisWorker struct {
+	mu      sync.Mutex
+	py      string
+	dir     string
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	stdout  *bufio.Reader
+	idleTmr *time.Timer
+}
+
+var sharedPyWorker pyAnalysisWorker
+
+func (w *pyAnalysisWorker) stopLocked() {
+	if w.idleTmr != nil {
+		w.idleTmr.Stop()
+		w.idleTmr = nil
+	}
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+		w.stdin = nil
+	}
+	if w.cmd != nil {
+		if w.cmd.Process != nil {
+			_ = w.cmd.Process.Kill()
+		}
+		_ = w.cmd.Wait()
+		w.cmd = nil
+	}
+	w.stdout = nil
+	if w.dir != "" {
+		_ = os.RemoveAll(w.dir)
+		w.dir = ""
+	}
+	w.py = ""
+}
+
+func (w *pyAnalysisWorker) ensureLocked(py string) error {
+	if w.cmd != nil && w.py == py {
+		return nil
+	}
+	w.stopLocked()
+	dir, err := os.MkdirTemp("", "dbx-analysis-*")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(py, "-I", "-B", "-u", "-c", pythonAnalysisLoop)
+	cmd.Dir = dir
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	w.py = py
+	w.dir = dir
+	w.cmd = cmd
+	w.stdin = stdin
+	w.stdout = bufio.NewReaderSize(stdout, 64<<10)
+	return nil
+}
+
+func (w *pyAnalysisWorker) resetIdleLocked() {
+	if w.idleTmr != nil {
+		w.idleTmr.Stop()
+	}
+	w.idleTmr = time.AfterFunc(2*time.Minute, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.stopLocked()
+	})
+}
+
+func (w *pyAnalysisWorker) inspect(ctx context.Context, py, source string, line, column int) (PythonReport, error) {
+	var report PythonReport
+	payload, err := json.Marshal([]any{source, line, column})
+	if err != nil {
+		return report, err
+	}
+	payload = append(payload, '\n')
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if err := w.ensureLocked(py); err != nil {
+		return report, err
+	}
+
+	type readRes struct {
+		line []byte
+		err  error
+	}
+	resCh := make(chan readRes, 1)
+	go func(stdin io.Writer, stdout *bufio.Reader) {
+		if _, err := stdin.Write(payload); err != nil {
+			resCh <- readRes{err: err}
+			return
+		}
+		b, err := stdout.ReadBytes('\n')
+		resCh <- readRes{line: b, err: err}
+	}(w.stdin, w.stdout)
+
+	select {
+	case <-ctx.Done():
+		w.stopLocked()
+		return report, ctx.Err()
+	case res := <-resCh:
+		if res.err != nil || json.Unmarshal(res.line, &report) != nil {
+			w.stopLocked()
+			return report, errors.New("local Python analysis unavailable")
+		}
+		w.resetIdleLocked()
+		report.Interpreter = py
+		return report, nil
+	}
+}
+
 // Diagnostics run against the open buffer on stdin, in a private empty folder.
 // Isolated mode excludes the project and PYTHONPATH from interpreter startup.
 func (s *ProjectService) InspectPython(ctx context.Context, source string, line, column int) (PythonReport, error) {
@@ -194,47 +338,55 @@ func (s *ProjectService) InspectPython(ctx context.Context, source string, line,
 	if len(source) > 2<<20 {
 		return report, errors.New("Python analysis is limited to 2 MiB")
 	}
-	dir, err := os.MkdirTemp("", "dbx-analysis-*")
-	if err != nil {
-		return report, err
-	}
-	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, py, "-I", "-B", "-c", pythonAnalysis)
-	cmd.Dir = dir
-	data, _ := json.Marshal([]any{source, line, column})
-	cmd.Stdin = strings.NewReader(string(data))
-	raw, err := cmd.Output()
-	if err != nil || json.Unmarshal(raw, &report) != nil {
+	if r, err := sharedPyWorker.inspect(ctx, py, source, line, column); err == nil {
+		return r, nil
+	} else if ctx.Err() != nil {
 		return report, errors.New("local Python analysis unavailable")
 	}
-	report.Interpreter = py
-	return report, nil
+	// Retry once on a fresh worker in case the cached process exited unexpectedly.
+	if r, err := sharedPyWorker.inspect(ctx, py, source, line, column); err == nil {
+		return r, nil
+	}
+	return report, errors.New("local Python analysis unavailable")
 }
 
-const pythonAnalysis = `
+const pythonAnalysisLoop = `
 import ast, json, sys
-src, line, column = json.load(sys.stdin)
-out = {"version":sys.version.split()[0], "engine":"Python AST", "symbols":[], "completions":[]}
-try:
-    tree = ast.parse(src)
-    for n in ast.walk(tree):
-        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            out["symbols"].append({"name":n.name,"line":n.lineno})
-        elif isinstance(n, ast.Name) and isinstance(n.ctx,ast.Store):
-            out["symbols"].append({"name":n.id,"line":n.lineno})
-        if len(out["symbols"]) >= 500:
-            break
-except SyntaxError as e:
-    out.update(diagnostic=e.msg, line=e.lineno or 1)
 try:
     import jedi
     jedi.settings.auto_import_modules = []
-    script = jedi.Script(code=src, project=jedi.Project(".",load_unsafe_extensions=False))
-    out["completions"] = [v.name for v in script.complete(line, column)][:100]
-    out["engine"] = "Jedi " + jedi.__version__
+    _jedi_proj = jedi.Project(".", load_unsafe_extensions=False)
+    _jedi_ver = "Jedi " + jedi.__version__
 except Exception:
-    pass
-print(json.dumps(out))
+    jedi = None
+    _jedi_proj = None
+    _jedi_ver = ""
+_py_ver = sys.version.split()[0]
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    src, line, column = json.loads(raw)
+    out = {"version": _py_ver, "engine": "Python AST", "symbols": [], "completions": []}
+    try:
+        tree = ast.parse(src)
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                out["symbols"].append({"name": n.name, "line": n.lineno})
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                out["symbols"].append({"name": n.id, "line": n.lineno})
+            if len(out["symbols"]) >= 500:
+                break
+    except SyntaxError as e:
+        out.update(diagnostic=e.msg, line=e.lineno or 1)
+    if jedi is not None:
+        try:
+            script = jedi.Script(code=src, project=_jedi_proj)
+            out["completions"] = [v.name for v in script.complete(line, column)][:100]
+            out["engine"] = _jedi_ver
+        except Exception:
+            pass
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
 `

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"dbx-desktop/internal/bundles"
@@ -68,13 +69,22 @@ type CheckRequest struct {
 	CreateSchema bool     `json:"createSchema"`
 }
 
+var (
+	pythonPathOnce  sync.Once
+	cachedPython    string
+	simpleCatalogRe = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
+)
+
 func checkPython() string {
-	for _, name := range []string{"python3", "python"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p
+	pythonPathOnce.Do(func() {
+		for _, name := range []string{"python3", "python"} {
+			if p, err := exec.LookPath(name); err == nil {
+				cachedPython = p
+				return
+			}
 		}
-	}
-	return ""
+	})
+	return cachedPython
 }
 
 func (s *ProjectService) historyPath(id, stage string) string {
@@ -93,11 +103,27 @@ func (s *ProjectService) history(id, stage string) []CheckEvent {
 }
 
 func (s *ProjectService) recordCheck(id string, e CheckEvent) error {
+	return s.recordChecks(id, []CheckEvent{e})
+}
+
+func (s *ProjectService) recordChecks(id string, batch []CheckEvent) error {
+	if len(batch) == 0 {
+		return nil
+	}
 	s.checksMu.Lock()
 	defer s.checksMu.Unlock()
-	e.At = time.Now().UnixMilli()
-	path := s.historyPath(id, e.Stage)
-	events := append([]CheckEvent{e}, s.history(id, e.Stage)...)
+	now := time.Now().UnixMilli()
+	stage := batch[0].Stage
+	path := s.historyPath(id, stage)
+	existing := s.history(id, stage)
+	events := make([]CheckEvent, 0, len(batch)+len(existing))
+	// Preserve reverse insertion order (last item in batch is newest).
+	for i := len(batch) - 1; i >= 0; i-- {
+		ev := batch[i]
+		ev.At = now
+		events = append(events, ev)
+	}
+	events = append(events, existing...)
 	if len(events) > 500 {
 		// Keep the last verified deployment even when many tests ran afterwards.
 		for _, ev := range events[500:] {
@@ -188,7 +214,7 @@ func (s *ProjectService) checkTarget(id string, st projects.StageConfig, profile
 }
 
 func (s *ProjectService) ProjectChecks(id, stage string, identity JobScope) (CheckPlan, error) {
-	d, err := s.LoadProject(id)
+	d, err := s.loadProjectConfig(id)
 	if err != nil {
 		return CheckPlan{}, err
 	}
@@ -248,18 +274,21 @@ func (s *ProjectService) RunProjectChecks(req CheckRequest) (CheckPlan, error) {
 	event.RunID = req.RunID
 	// Supersede old passes before starting. A crash, cancellation or failed
 	// write cannot turn an unfinished result into a successful check.
+	pendingBatch := make([]CheckEvent, 0, len(selected))
 	for _, check := range selected {
-		event.Name = check.Name
+		ev := event
+		ev.Name = check.Name
 		if req.CreateSchema {
-			event.Digest = fmt.Sprintf("%x", recoveryHash([]string{p.Target.Digest, "isolated"}))
+			ev.Digest = fmt.Sprintf("%x", recoveryHash([]string{p.Target.Digest, "isolated"}))
 		}
-		event.Status = "pending"
-		if err = s.recordCheck(req.ProjectID, event); err != nil {
-			return p, err
-		}
+		ev.Status = "pending"
+		pendingBatch = append(pendingBatch, ev)
+	}
+	if err = s.recordChecks(req.ProjectID, pendingBatch); err != nil {
+		return p, err
 	}
 	if req.CreateSchema {
-		if !regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$").MatchString(p.Catalog) {
+		if !simpleCatalogRe.MatchString(p.Catalog) {
 			return p, errors.New("select a simple stage catalog before provisioning a test schema")
 		}
 		p.Schema = "dbx_test_" + strings.ToLower(rand.Text())

@@ -182,6 +182,9 @@ export interface SortableEntry {
   ext: string;
 }
 
+const kindCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 /** Sorts entries with folders always grouped before files, like Finder/Explorer. */
 export function sortEntries<T extends SortableEntry>(items: T[], by: SortColumn, dir: SortDir): T[] {
   const mult = dir === "asc" ? 1 : -1;
@@ -193,12 +196,10 @@ export function sortEntries<T extends SortableEntry>(items: T[], by: SortColumn,
     } else if (by === "modified") {
       cmp = a.modified - b.modified;
     } else if (by === "kind") {
-      cmp = fileKindInfo(a.isDir, a.ext).label.localeCompare(fileKindInfo(b.isDir, b.ext).label, undefined, {
-        sensitivity: "base",
-      });
+      cmp = kindCollator.compare(fileKindInfo(a.isDir, a.ext).label, fileKindInfo(b.isDir, b.ext).label);
     }
     if (cmp === 0) {
-      cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      cmp = nameCollator.compare(a.name, b.name);
     }
     return cmp * mult;
   });

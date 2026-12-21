@@ -1,25 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { WorkspaceService, type AppStatus, type Completion, type Workspace } from "../bindings/dbx-desktop";
 import type { ExplorerPrefs } from "../bindings/dbx-desktop/internal/settings/models";
-import { capabilityHas, useAllCapabilities } from "./access/useCapabilities";
-import { Operations } from "./operations/Operations";
+import { capabilityHas, getCapabilityRecord, useCapabilityRecord } from "./access/useCapabilities";
 import { useQuickLinks } from "./shared/useQuickLinks";
 import { titles } from "./shared/perspectives";
 import { enabled } from "./shared/features";
 import type { ResourceRef } from "./shared/resource";
-import { getConnection } from "./workspaces/connectionStore";
-import { DesktopSettings } from "./DesktopSettings";
-import { AddWorkspaceDialog, RemoveWorkspaceDialog, SigningInDialog } from "./dialogs";
+import { connectMany, connectWorkspace, getConnection } from "./workspaces/connectionStore";
 import { displayName, errorText } from "./lib";
-import { Profiles } from "./Profiles";
-import { GraduateScratchDialog } from "./projects/ProjectDialogs";
-import { ProjectsView } from "./projects/ProjectsView";
-import { ScratchpadQuickSwitch } from "./ScratchpadQuickSwitch";
 import { Splash } from "./Splash";
-import { CloudStatus } from "./status/CloudStatus";
-import { useCloudStatus } from "./status/useCloudStatus";
-import { connectMany, connectWorkspace } from "./workspaces/connectionStore";
 import {
   collectGroups,
   DEFAULT_EXPLORER_PREFS,
@@ -30,10 +20,29 @@ import {
   shouldShowSessionBar,
   type WorkspaceView,
 } from "./workspaces/model";
-import { WorkspaceConfigDialog } from "./workspaces/WorkspaceConfigDialog";
 import { WorkspaceExplorer } from "./workspaces/WorkspaceExplorer";
 import { WorkspacePane } from "./workspaces/WorkspacePane";
 import "./workspaces/workspaces.css";
+
+const Operations = lazy(() => import("./operations/Operations").then((m) => ({ default: m.Operations })));
+const DesktopSettings = lazy(() => import("./DesktopSettings").then((m) => ({ default: m.DesktopSettings })));
+const Profiles = lazy(() => import("./Profiles").then((m) => ({ default: m.Profiles })));
+const ProjectsView = lazy(() => import("./projects/ProjectsView").then((m) => ({ default: m.ProjectsView })));
+const CloudStatus = lazy(() => import("./status/CloudStatus").then((m) => ({ default: m.CloudStatus })));
+const WorkspaceConfigDialog = lazy(() =>
+  import("./workspaces/WorkspaceConfigDialog").then((m) => ({ default: m.WorkspaceConfigDialog })),
+);
+const ScratchpadQuickSwitch = lazy(() =>
+  import("./ScratchpadQuickSwitch").then((m) => ({ default: m.ScratchpadQuickSwitch })),
+);
+const GraduateScratchDialog = lazy(() =>
+  import("./projects/ProjectDialogs").then((m) => ({ default: m.GraduateScratchDialog })),
+);
+const AddWorkspaceDialog = lazy(() => import("./dialogs").then((m) => ({ default: m.AddWorkspaceDialog })));
+const RemoveWorkspaceDialog = lazy(() => import("./dialogs").then((m) => ({ default: m.RemoveWorkspaceDialog })));
+const SigningInDialog = lazy(() => import("./dialogs").then((m) => ({ default: m.SigningInDialog })));
+
+const PAGE_FALLBACK = <div className="empty" role="status">Loading…</div>;
 
 type AppView = "operations" | "workspace" | "projects" | "profiles" | "status" | "settings";
 
@@ -68,10 +77,69 @@ function appViewTitle(v: AppView): string {
   }
 }
 
-export default function App() {
-  const cloudStatus = useCloudStatus();
-  const allCaps = useAllCapabilities();
+function QuickSwitchHost(props: {
+  ws: Workspace;
+  workspaces: Workspace[];
+  showHidden: boolean;
+  onClose: () => void;
+  onOpenWorkspace: (ws: Workspace, view?: WorkspaceView, opts?: { inSplit?: boolean }) => void;
+  onOpenProject: (projectId: string) => void;
+  onOpenResource: (ref: ResourceRef) => void;
+  onSelectFile: (ws: Workspace, f: { kind?: string; path: string; name: string }) => void;
+}) {
+  const { ws } = props;
+  const quickSwitchCaps = useCapabilityRecord(ws.profile.name).caps;
+  const quickLinks = useQuickLinks(
+    enabled("X1") && getConnection(ws.profile.name).user === quickSwitchCaps?.user ? ws : undefined,
+    quickSwitchCaps,
+  );
+  const quickSwitchCanSQL = isViewVisible(ws, "sql", (id, optIn) => capabilityHas(quickSwitchCaps, id, optIn));
+  const commands = useMemo(() => {
+    if (!enabled("X1") || !quickSwitchCaps || quickSwitchCaps.authError || getConnection(ws.profile.name).status !== "connected") {
+      return [];
+    }
+    return [
+      ...(Object.keys(titles) as WorkspaceView[])
+        .filter((v) => isViewVisible(ws, v, (id, opt) => capabilityHas(quickSwitchCaps, id, opt)))
+        .map((v) => ({ label: titles[v], kind: "View", run: () => props.onOpenWorkspace(ws, v) })),
+      ...quickLinks.projects.map((project) => ({
+        kind: "Project",
+        label: project.name + " · " + project.activeStage,
+        run: () => props.onOpenProject(project.id),
+      })),
+      ...quickLinks.resources.map((ref) => ({
+        label: ref.id,
+        kind: ref.kind,
+        run: () => props.onOpenResource(ref),
+      })),
+    ];
+  }, [ws, quickSwitchCaps, quickLinks.projects, quickLinks.resources, props.onOpenWorkspace, props.onOpenProject, props.onOpenResource]);
 
+  return (
+    <Suspense fallback={null}>
+      <ScratchpadQuickSwitch
+        key={JSON.stringify([ws.profile.name, quickSwitchCaps?.user, quickSwitchCaps?.workspaceId])}
+        profile={ws.profile.name}
+        canSQL={quickSwitchCanSQL}
+        canNotebooks={isViewVisible(ws, "notebooks", () => true)}
+        commands={commands}
+        workspaces={props.workspaces}
+        showHidden={props.showHidden}
+        onClose={props.onClose}
+        onSelectWorkspace={(target, opts) => {
+          props.onClose();
+          props.onOpenWorkspace(target, undefined, opts);
+        }}
+        onSelect={(f) => {
+          props.onClose();
+          props.onSelectFile(ws, f);
+        }}
+      />
+    </Suspense>
+  );
+}
+
+export default function App() {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [explorerPrefs, setExplorerPrefs] = useState<ExplorerPrefs>(DEFAULT_EXPLORER_PREFS);
@@ -104,7 +172,11 @@ export default function App() {
   const [projectRequest, setProjectRequest] = useState<{ projectId: string; fileRelPath?: string } | null>(null);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [splash, setSplash] = useState(true);
-  const [sidebarWidthPreview, setSidebarWidthPreview] = useState<number | null>(null);
+  const appRef = useRef<HTMLDivElement>(null);
+
+  const previewSidebarWidth = useCallback((w: number) => {
+    appRef.current?.style.setProperty("--explorer-w", `${w}px`);
+  }, []);
 
   const prefsRef = useRef(explorerPrefs);
   prefsRef.current = explorerPrefs;
@@ -387,7 +459,7 @@ export default function App() {
     };
   }, [openWorkspace]);
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = useCallback(async (fn: () => Promise<unknown>) => {
     try {
       await fn();
       setError("");
@@ -395,15 +467,115 @@ export default function App() {
       setError(errorText(e));
     }
     await reload();
-  };
+  }, [reload]);
 
-  const signIn = async (ws: Workspace, fn: (profile: string) => Promise<void>) => {
+  const signIn = useCallback(async (ws: Workspace, fn: (profile: string) => Promise<void>) => {
     setDialog({ kind: "signing-in", ws });
     await run(() => fn(ws.profile.name));
     setDialog(null);
     setAuthEpoch((epochs) => ({ ...epochs, [ws.profile.name]: (epochs[ws.profile.name] ?? 0) + 1 }));
     connectWorkspace(ws.profile.name, true).catch(() => {});
-  };
+  }, [run]);
+
+  const handleReauthenticate = useCallback(
+    (ws: Workspace) => signIn(ws, WorkspaceService.Reauthenticate),
+    [signIn],
+  );
+  const handleConfigureWorkspace = useCallback((ws: Workspace) => setDialog({ kind: "configure", ws }), []);
+  const handleAddWorkspace = useCallback((initialGroup?: string) => setDialog({ kind: "add", initialGroup }), []);
+  const handleOpenAppView = useCallback((v: AppView) => setAppView(v), []);
+  const handleCollapseSidebar = useCallback(() => updatePrefs({ sidebarCollapsed: true }), [updatePrefs]);
+  const handleExpandSidebar = useCallback(() => updatePrefs({ sidebarCollapsed: false }), [updatePrefs]);
+  const handleOpenTableInSQL = useCallback(
+    (ws: Workspace, sql: string, inSplit?: boolean) => {
+      openWorkspace(ws, "sql", { inSplit });
+      setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
+    },
+    [openWorkspace],
+  );
+  const handleOpenVolumePath = useCallback(
+    (ws: Workspace, path: string, inSplit?: boolean) => {
+      openWorkspace(ws, "volumes", { inSplit });
+      setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
+    },
+    [openWorkspace],
+  );
+  const handleOpenInSplit = useCallback(
+    (target: Workspace) => openWorkspace(target, undefined, { inSplit: true }),
+    [openWorkspace],
+  );
+  const handleSwitchPaneWorkspace = useCallback(
+    (slot: "primary" | "split" | "hidden", target: Workspace) => {
+      if (slot === "split") {
+        if (target.profile.name === primaryProfile) {
+          swapPanes();
+        } else {
+          openWorkspace(target, undefined, { inSplit: true });
+        }
+      } else {
+        openWorkspace(target);
+      }
+    },
+    [primaryProfile, swapPanes, openWorkspace],
+  );
+  const handleOpenSearch = useCallback((profile: string) => {
+    setFocusedProfile(profile);
+    setQuickSwitchOpen(true);
+  }, []);
+  const handlePaneOpenInSQL = useCallback(
+    (ws: Workspace, sql: string) => {
+      changeWorkspaceView(ws, "sql");
+      setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
+    },
+    [changeWorkspaceView],
+  );
+  const handlePaneOpenVolume = useCallback(
+    (ws: Workspace, path: string) => {
+      changeWorkspaceView(ws, "volumes");
+      setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
+    },
+    [changeWorkspaceView],
+  );
+  const handleOpenProjects = useCallback((id?: string) => {
+    setProjectRequest(id ? { projectId: id } : null);
+    setAppView("projects");
+  }, []);
+  const handleOpenOperations = useCallback(() => setAppView("operations"), []);
+  const handleOpenSqlFile = useCallback(
+    (ws: Workspace, f: { path: string; name: string }) => {
+      changeWorkspaceView(ws, "sql");
+      setCompletion({
+        id: crypto.randomUUID(),
+        kind: "sql",
+        profile: ws.profile.name,
+        path: f.path,
+        name: f.name,
+        status: "finished",
+      });
+    },
+    [changeWorkspaceView],
+  );
+  const handleGraduateFile = useCallback(
+    (req: { path: string; name: string; kind: "sql" | "notebook" | "python" }) => setGraduateTarget(req),
+    [],
+  );
+  const handleFocusPane = useCallback((profile: string) => setFocusedProfile(profile), []);
+  const handleQuickSwitchSelectFile = useCallback(
+    (ws: Workspace, f: { kind?: string; path: string; name: string }) => {
+      const targetKind: WorkspaceView = f.kind === "sql" ? "sql" : "notebooks";
+      openWorkspace(ws, targetKind);
+      setCompletion({
+        id: crypto.randomUUID(),
+        kind: targetKind,
+        profile: ws.profile.name,
+        path: f.path,
+        name: f.name,
+        status: "finished",
+      });
+    },
+    [openWorkspace],
+  );
+  const handleCloseQuickSwitch = useCallback(() => setQuickSwitchOpen(false), []);
 
   // Global Cmd/Ctrl+K opens Quick Jump; Cmd/Ctrl+B toggles the workspace sidebar.
   useEffect(() => {
@@ -446,18 +618,15 @@ export default function App() {
   const primaryWs = primaryProfile ? wsByProfile.get(primaryProfile) : undefined;
   const splitWs = splitProfile && splitProfile !== primaryProfile ? wsByProfile.get(splitProfile) : undefined;
   const quickSwitchWs = (focusedProfile ? wsByProfile.get(focusedProfile) : undefined) ?? primaryWs;
-  const quickSwitchCaps = quickSwitchWs ? allCaps[quickSwitchWs.profile.name]?.caps : null;
-  const quickLinks = useQuickLinks(quickSwitchOpen && enabled("X1") && quickSwitchWs && getConnection(quickSwitchWs.profile.name).user===quickSwitchCaps?.user ? quickSwitchWs : undefined, quickSwitchCaps);
-  const quickSwitchCanSQL = isViewVisible(quickSwitchWs, "sql", (id, optIn) => capabilityHas(quickSwitchCaps, id, optIn));
 
-  const openResource = async (ref: ResourceRef) => {
+  const openResource = useCallback(async (ref: ResourceRef) => {
     const seq = ++navigation.current;
     const ws = wsByProfile.get(ref.profile);
     const conn = getConnection(ref.profile);
     const view = ref.kind === "table" ? "data" : ref.kind === "insights" ? "insights" : "jobs";
     const origin = document.activeElement;
     if (!ws || conn.status !== "connected" || conn.user !== ref.user ||
-      !isViewVisible(ws, view, (id, opt) => capabilityHas(allCaps[ref.profile]?.caps, id, opt))) {
+      !isViewVisible(ws, view, (id, opt) => capabilityHas(getCapabilityRecord(ref.profile).caps, id, opt))) {
       setError("Connect the target profile and check access to this view.");
       return;
     }
@@ -488,7 +657,7 @@ export default function App() {
     } catch (err) {
       if (seq === navigation.current) setError(errorText(err));
     }
-  };
+  }, [wsByProfile, openWorkspace, appView, primaryWs, primaryProfile, focusedProfile, splitProfile, workspaceViews, persistLayout, openProfiles]);
 
   useEffect(() => {
     navigation.current++;
@@ -506,11 +675,12 @@ export default function App() {
 
   const sidebarCollapsed = !!explorerPrefs.sidebarCollapsed && selectable.length > 0;
   const showSessionBar = shouldShowSessionBar(openWorkspaceObjects.length, explorerPrefs.showTabs);
-  const effectiveSidebarWidth = sidebarWidthPreview ?? (explorerPrefs.sidebarWidth || DEFAULT_SIDEBAR_WIDTH);
+  const effectiveSidebarWidth = explorerPrefs.sidebarWidth || DEFAULT_SIDEBAR_WIDTH;
   const isMac = navigator.userAgent.includes("Mac");
 
   return (
     <div
+      ref={appRef}
       className={`app multi-ws${sidebarCollapsed ? " sidebar-collapsed" : ""}`}
       style={{
         ["--ws" as string]: primaryWs?.meta.color ?? "var(--border)",
@@ -528,27 +698,17 @@ export default function App() {
           workspaceViews={workspaceViews}
           authEpoch={authEpoch}
           cli={cli}
-          cloudStatus={cloudStatus}
-          onUpdatePrefs={(patch) => {
-            if (patch.sidebarWidth !== undefined) setSidebarWidthPreview(null);
-            updatePrefs(patch);
-          }}
-          onPreviewSidebarWidth={setSidebarWidthPreview}
-          onCollapseSidebar={() => updatePrefs({ sidebarCollapsed: true })}
+          onUpdatePrefs={updatePrefs}
+          onPreviewSidebarWidth={previewSidebarWidth}
+          onCollapseSidebar={handleCollapseSidebar}
           onOpenWorkspace={openWorkspace}
-          onOpenTableInSQL={(ws, sql, inSplit) => {
-            openWorkspace(ws, "sql", { inSplit });
-            setSqlDraft({ id: crypto.randomUUID(), profile: ws.profile.name, sql });
-          }}
-          onOpenVolumePath={(ws, path, inSplit) => {
-            openWorkspace(ws, "volumes", { inSplit });
-            setVolumeTarget({ id: crypto.randomUUID(), profile: ws.profile.name, path });
-          }}
+          onOpenTableInSQL={handleOpenTableInSQL}
+          onOpenVolumePath={handleOpenVolumePath}
           onToggleExpand={toggleExpandInExplorer}
-          onConfigure={(ws) => setDialog({ kind: "configure", ws })}
-          onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
-          onAddWorkspace={(initialGroup) => setDialog({ kind: "add", initialGroup })}
-          onOpenAppView={(v) => setAppView(v)}
+          onConfigure={handleConfigureWorkspace}
+          onSignIn={handleReauthenticate}
+          onAddWorkspace={handleAddWorkspace}
+          onOpenAppView={handleOpenAppView}
           onWorkspaceMutated={reload}
         />
       )}
@@ -707,7 +867,9 @@ export default function App() {
 
         {enabled("O1") && (operationsOpen || appView === "operations" || (enabled("X2") && localStorage.getItem("dbx.watch.enabled") === "true")) &&
           <main className="content" hidden={appView !== "operations"}>
-            <Operations workspaces={selectable} visible={appView === "operations"} onOpen={openResource} cloudStatus={cloudStatus} />
+            <Suspense fallback={PAGE_FALLBACK}>
+              <Operations workspaces={selectable} visible={appView === "operations"} onOpen={openResource} />
+            </Suspense>
           </main>}
         {appView === "workspace" && destination?.profile === primaryProfile && back &&
           <div className="resource-back"><button className="btn small" onClick={back}>← Back to {backTitle}</button></div>}
@@ -743,54 +905,30 @@ export default function App() {
                 sidebarCollapsed={sidebarCollapsed && !showSessionBar}
                 view={wsView}
                 authEpoch={authEpoch[p] ?? 0}
-                completion={completion}
-                actions={{
-                  view: v=>changeWorkspaceView(ws,v), openResource,
-                  projects: id=>{setProjectRequest(id?{projectId:id}:null);setAppView("projects");},
-                  operations: ()=>setAppView("operations"),
-                  sql: f=>{
-                    changeWorkspaceView(ws,"sql");
-                    setCompletion({id:crypto.randomUUID(),kind:"sql",profile:p,path:f.path,name:f.name,status:"finished"});
-                  },
-                }}
+                completion={completion?.profile === p ? completion : null}
+                onOpenResource={openResource}
+                onOpenProjects={handleOpenProjects}
+                onOpenOperations={handleOpenOperations}
+                onOpenSqlFile={handleOpenSqlFile}
                 target={destination?.profile === p ? destination : undefined}
                 onBack={destination?.profile === p ? back ?? undefined : undefined}
-                sqlDraft={sqlDraft}
-                volumeTarget={volumeTarget}
-                onChangeView={(next) => changeWorkspaceView(ws, next)}
-                onSwitchWorkspace={(target) => {
-                  if (slot === "split") {
-                    if (target.profile.name === primaryProfile) {
-                      swapPanes();
-                    } else {
-                      openWorkspace(target, undefined, { inSplit: true });
-                    }
-                  } else {
-                    openWorkspace(target);
-                  }
-                }}
-                onOpenInSplit={(target) => openWorkspace(target, undefined, { inSplit: true })}
+                sqlDraft={sqlDraft?.profile === p ? sqlDraft : null}
+                volumeTarget={volumeTarget?.profile === p ? volumeTarget : null}
+                onChangeView={changeWorkspaceView}
+                onSwitchWorkspace={handleSwitchPaneWorkspace}
+                onOpenInSplit={handleOpenInSplit}
                 onToggleSplit={toggleSplitButton}
-                onExpandSidebar={() => updatePrefs({ sidebarCollapsed: false })}
-                onAddWorkspace={() => setDialog({ kind: "add" })}
-                onConfigure={(w) => setDialog({ kind: "configure", ws: w })}
-                onSignIn={(w) => signIn(w, WorkspaceService.Reauthenticate)}
-                onOpenSearch={() => {
-                  setFocusedProfile(p);
-                  setQuickSwitchOpen(true);
-                }}
-                onOpenInSQL={(sql) => {
-                  changeWorkspaceView(ws, "sql");
-                  setSqlDraft({ id: crypto.randomUUID(), profile: p, sql });
-                }}
-                onOpenVolume={(path) => {
-                  changeWorkspaceView(ws, "volumes");
-                  setVolumeTarget({ id: crypto.randomUUID(), profile: p, path });
-                }}
-                onGraduateFile={(req) => setGraduateTarget(req)}
+                onExpandSidebar={handleExpandSidebar}
+                onAddWorkspace={handleAddWorkspace}
+                onConfigure={handleConfigureWorkspace}
+                onSignIn={handleReauthenticate}
+                onOpenSearch={handleOpenSearch}
+                onOpenInSQL={handlePaneOpenInSQL}
+                onOpenVolume={handlePaneOpenVolume}
+                onGraduateFile={handleGraduateFile}
                 onSwapPanes={swapPanes}
                 onCloseSplit={closeSplit}
-                onFocusPane={() => setFocusedProfile(p)}
+                onFocusPane={handleFocusPane}
               />
             );
           })}
@@ -800,144 +938,122 @@ export default function App() {
           className={`content${appView === "projects" ? " flush" : ""}`}
           hidden={appView === "operations" || (appView === "workspace" && !!primaryWs)}
         >
-          {appView === "projects" ? (
-            <ProjectsView
-              workspaces={workspaces}
-              initialRequest={projectRequest}
-              onConsumeRequest={() => setProjectRequest(null)}
-            />
-          ) : appView === "settings" ? (
-            <DesktopSettings onFeaturesChanged={() => {
-              updateFeatures(n => n + 1);
-              if (!enabled("O1")) setOperationsOpen(false);
-            }} />
-          ) : appView === "status" ? (
-            <CloudStatus state={cloudStatus} />
-          ) : appView === "profiles" ? (
-            <Profiles
-              workspaces={workspaces}
-              customGroups={explorerPrefs.customGroups}
-              configPath={status?.configPath ?? ""}
-              cliReady={cliReady}
-              onAdd={() => setDialog({ kind: "add" })}
-              onEdit={(ws) => setDialog({ kind: "configure", ws })}
-              onRemove={(ws) => setDialog({ kind: "remove", ws })}
-              onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
-              onSwitchToOAuth={(ws) => signIn(ws, WorkspaceService.SwitchToOAuth)}
-              onSetDefault={(ws) => run(() => WorkspaceService.SetDefaultProfile(ws.profile.name))}
-              onOpenWorkspace={(ws, inSplit) => openWorkspace(ws, undefined, { inSplit })}
-              onReload={reload}
-            />
-          ) : loaded && selectable.length === 0 ? (
-            <div className="welcome">
-              <h1>Add your first workspace</h1>
-              <p className="muted">
-                Sign in to a Databricks workspace to get started. It is saved as a profile in your Databricks config
-                file, so the CLI can use it too.
-              </p>
-              <button className="btn primary" onClick={() => setDialog({ kind: "add" })}>
-                Add workspace
-              </button>
-            </div>
-          ) : loaded && !primaryWs ? (
-            <div className="welcome">
-              <h1>Select a workspace</h1>
-              <p className="muted">
-                Choose any workspace from the explorer to open it, or Shift+click to view two workspaces side-by-side.
-              </p>
-            </div>
-          ) : null}
+          <Suspense fallback={PAGE_FALLBACK}>
+            {appView === "projects" ? (
+              <ProjectsView
+                workspaces={workspaces}
+                initialRequest={projectRequest}
+                onConsumeRequest={() => setProjectRequest(null)}
+              />
+            ) : appView === "settings" ? (
+              <DesktopSettings onFeaturesChanged={() => {
+                updateFeatures(n => n + 1);
+                if (!enabled("O1")) setOperationsOpen(false);
+              }} />
+            ) : appView === "status" ? (
+              <CloudStatus />
+            ) : appView === "profiles" ? (
+              <Profiles
+                workspaces={workspaces}
+                customGroups={explorerPrefs.customGroups}
+                configPath={status?.configPath ?? ""}
+                cliReady={cliReady}
+                onAdd={() => setDialog({ kind: "add" })}
+                onEdit={(ws) => setDialog({ kind: "configure", ws })}
+                onRemove={(ws) => setDialog({ kind: "remove", ws })}
+                onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
+                onSwitchToOAuth={(ws) => signIn(ws, WorkspaceService.SwitchToOAuth)}
+                onSetDefault={(ws) => run(() => WorkspaceService.SetDefaultProfile(ws.profile.name))}
+                onOpenWorkspace={(ws, inSplit) => openWorkspace(ws, undefined, { inSplit })}
+                onReload={reload}
+              />
+            ) : loaded && selectable.length === 0 ? (
+              <div className="welcome">
+                <h1>Add your first workspace</h1>
+                <p className="muted">
+                  Sign in to a Databricks workspace to get started. It is saved as a profile in your Databricks config
+                  file, so the CLI can use it too.
+                </p>
+                <button className="btn primary" onClick={() => setDialog({ kind: "add" })}>
+                  Add workspace
+                </button>
+              </div>
+            ) : loaded && !primaryWs ? (
+              <div className="welcome">
+                <h1>Select a workspace</h1>
+                <p className="muted">
+                  Choose any workspace from the explorer to open it, or Shift+click to view two workspaces side-by-side.
+                </p>
+              </div>
+            ) : null}
+          </Suspense>
         </main>
       </div>
 
-      {dialog?.kind === "add" && (
-        <AddWorkspaceDialog
-          cliReady={cliReady}
-          existingGroups={existingGroups}
-          initialGroup={dialog.initialGroup}
-          onClose={() => setDialog(null)}
-          onAdded={async (addedProfile) => {
-            setDialog(null);
-            await reload();
-            if (addedProfile) {
-              const list = (await WorkspaceService.ListWorkspaces()) ?? [];
-              const ws = list.find((w) => w.profile.name === addedProfile);
-              if (ws) openWorkspace(ws, "overview");
-            }
-          }}
-        />
-      )}
-      {dialog?.kind === "configure" && (
-        <WorkspaceConfigDialog
-          workspace={dialog.ws}
-          palette={palette}
-          existingGroups={existingGroups}
-          cliReady={cliReady}
-          onSignIn={(ws) => signIn(ws, WorkspaceService.Reauthenticate)}
-          onSwitchToOAuth={(ws) => signIn(ws, WorkspaceService.SwitchToOAuth)}
-          onSetDefault={(ws) => run(() => WorkspaceService.SetDefaultProfile(ws.profile.name))}
-          onClose={() => setDialog(null)}
-          onSaved={closeAndReload}
-        />
-      )}
-      {dialog?.kind === "remove" && (
-        <RemoveWorkspaceDialog
-          workspace={dialog.ws}
-          configPath={status?.configPath ?? ""}
-          onClose={() => setDialog(null)}
-          onRemoved={closeAndReload}
-        />
-      )}
-      {dialog?.kind === "signing-in" && <SigningInDialog host={dialog.ws.profile.host} />}
-      {graduateTarget && (
-        <GraduateScratchDialog
-          sourcePath={graduateTarget.path}
-          sourceName={graduateTarget.name}
-          kind={graduateTarget.kind}
-          onClose={() => setGraduateTarget(null)}
-          onGraduated={(projectId, relPath) => {
-            setGraduateTarget(null);
-            setProjectRequest({ projectId, fileRelPath: relPath });
-            setAppView("projects");
-          }}
-        />
-      )}
-      {quickSwitchOpen && quickSwitchWs && (
-        <ScratchpadQuickSwitch
-          key={JSON.stringify([quickSwitchWs.profile.name,quickSwitchCaps?.user,quickSwitchCaps?.workspaceId])}
-          profile={quickSwitchWs.profile.name}
-          canSQL={quickSwitchCanSQL}
-          canNotebooks={isViewVisible(quickSwitchWs,"notebooks",()=>true)}
-          commands={!enabled("X1") || !quickSwitchCaps || quickSwitchCaps.authError || getConnection(quickSwitchWs.profile.name).status!=="connected" ? [] : [
-            ...(Object.keys(titles) as WorkspaceView[]).filter(v=>isViewVisible(quickSwitchWs,v,(id,opt)=>capabilityHas(quickSwitchCaps,id,opt)))
-              .map(v=>({label:titles[v],kind:"View",run:()=>openWorkspace(quickSwitchWs,v)})),
-            ...quickLinks.projects.map(project=>({kind:"Project",label:project.name+" · "+project.activeStage,run:()=>{
-              setProjectRequest({projectId:project.id});
+      <Suspense fallback={null}>
+        {dialog?.kind === "add" && (
+          <AddWorkspaceDialog
+            cliReady={cliReady}
+            existingGroups={existingGroups}
+            initialGroup={dialog.initialGroup}
+            onClose={() => setDialog(null)}
+            onAdded={async (addedProfile) => {
+              setDialog(null);
+              await reload();
+              if (addedProfile) {
+                const list = (await WorkspaceService.ListWorkspaces()) ?? [];
+                const ws = list.find((w) => w.profile.name === addedProfile);
+                if (ws) openWorkspace(ws, "overview");
+              }
+            }}
+          />
+        )}
+        {dialog?.kind === "configure" && (
+          <WorkspaceConfigDialog
+            workspace={dialog.ws}
+            palette={palette}
+            existingGroups={existingGroups}
+            cliReady={cliReady}
+            onSignIn={handleReauthenticate}
+            onSwitchToOAuth={(ws) => signIn(ws, WorkspaceService.SwitchToOAuth)}
+            onSetDefault={(ws) => run(() => WorkspaceService.SetDefaultProfile(ws.profile.name))}
+            onClose={() => setDialog(null)}
+            onSaved={closeAndReload}
+          />
+        )}
+        {dialog?.kind === "remove" && (
+          <RemoveWorkspaceDialog
+            workspace={dialog.ws}
+            configPath={status?.configPath ?? ""}
+            onClose={() => setDialog(null)}
+            onRemoved={closeAndReload}
+          />
+        )}
+        {dialog?.kind === "signing-in" && <SigningInDialog host={dialog.ws.profile.host} />}
+        {graduateTarget && (
+          <GraduateScratchDialog
+            sourcePath={graduateTarget.path}
+            sourceName={graduateTarget.name}
+            kind={graduateTarget.kind}
+            onClose={() => setGraduateTarget(null)}
+            onGraduated={(projectId, relPath) => {
+              setGraduateTarget(null);
+              setProjectRequest({ projectId, fileRelPath: relPath });
               setAppView("projects");
-            }})),
-            ...quickLinks.resources
-              .map(ref=>({label:ref.id,kind:ref.kind,run:()=>openResource(ref)}))
-          ]}
+            }}
+          />
+        )}
+      </Suspense>
+      {quickSwitchOpen && quickSwitchWs && (
+        <QuickSwitchHost
+          ws={quickSwitchWs}
           workspaces={workspaces}
           showHidden={!!explorerPrefs.showHidden}
-          onClose={() => setQuickSwitchOpen(false)}
-          onSelectWorkspace={(ws, opts) => {
-            setQuickSwitchOpen(false);
-            openWorkspace(ws, undefined, opts);
-          }}
-          onSelect={(f) => {
-            setQuickSwitchOpen(false);
-            const targetKind: WorkspaceView = f.kind === "sql" ? "sql" : "notebooks";
-            openWorkspace(quickSwitchWs, targetKind);
-            setCompletion({
-              id: crypto.randomUUID(),
-              kind: targetKind,
-              profile: quickSwitchWs.profile.name,
-              path: f.path,
-              name: f.name,
-              status: "finished",
-            });
-          }}
+          onClose={handleCloseQuickSwitch}
+          onOpenWorkspace={openWorkspace}
+          onOpenProject={handleOpenProjects}
+          onOpenResource={openResource}
+          onSelectFile={handleQuickSwitchSelectFile}
         />
       )}
       {splash && <Splash ready={loaded} onDone={() => setSplash(false)} />}

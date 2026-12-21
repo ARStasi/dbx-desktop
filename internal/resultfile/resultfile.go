@@ -4,13 +4,13 @@ package resultfile
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/csv"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -40,8 +40,9 @@ func (t Table) CSV() ([]byte, error) {
 	if err := w.Write(headers); err != nil {
 		return nil, err
 	}
+	fields := make([]string, len(t.Headers))
 	for _, row := range t.Rows {
-		fields := make([]string, len(t.Headers))
+		clear(fields)
 		for i, v := range row {
 			if i < len(fields) && v != nil {
 				fields[i] = literal(*v)
@@ -84,31 +85,62 @@ func (t Table) XLSX() ([]byte, error) {
 	for i := range header {
 		header[i] = &t.Headers[i]
 	}
-	for i, rows := range [][][]*string{append([][]*string{header}, t.Rows...), {{&t.Scope}}} {
-		w, err := z.Create("xl/worksheets/sheet" + strconv.Itoa(i+1) + ".xml")
-		if err != nil {
-			return nil, err
+	writeRow := func(bw *bufio.Writer, row []*string) error {
+		if _, err := bw.WriteString("<row>"); err != nil {
+			return err
 		}
-		fmt.Fprintf(w, `<worksheet xmlns="%s"><sheetData>`, ns)
-		for _, row := range rows {
-			io.WriteString(w, "<row>")
-			for _, v := range row {
-				if v == nil {
-					io.WriteString(w, "<c/>")
-					continue
+		for _, v := range row {
+			if v == nil {
+				if _, err := bw.WriteString("<c/>"); err != nil {
+					return err
 				}
-				if len(*v) > 32767 && len(utf16.Encode([]rune(*v))) > 32767 {
-					return nil, errors.New("a cell exceeds Excel's text limit, use CSV")
-				}
-				io.WriteString(w, `<c t="inlineStr"><is><t xml:space="preserve">`)
-				if err := xml.EscapeText(w, []byte(*v)); err != nil {
-					return nil, err
-				}
-				io.WriteString(w, "</t></is></c>")
+				continue
 			}
-			io.WriteString(w, "</row>")
+			if len(*v) > 32767 && len(utf16.Encode([]rune(*v))) > 32767 {
+				return errors.New("a cell exceeds Excel's text limit, use CSV")
+			}
+			if _, err := bw.WriteString(`<c t="inlineStr"><is><t xml:space="preserve">`); err != nil {
+				return err
+			}
+			if err := xml.EscapeText(bw, []byte(*v)); err != nil {
+				return err
+			}
+			if _, err := bw.WriteString("</t></is></c>"); err != nil {
+				return err
+			}
 		}
-		io.WriteString(w, "</sheetData></worksheet>")
+		_, err := bw.WriteString("</row>")
+		return err
+	}
+	writeSheet := func(name string, firstRow []*string, rows [][]*string) error {
+		w, err := z.Create(name)
+		if err != nil {
+			return err
+		}
+		bw := bufio.NewWriterSize(w, 32<<10)
+		if _, err := fmt.Fprintf(bw, `<worksheet xmlns="%s"><sheetData>`, ns); err != nil {
+			return err
+		}
+		if firstRow != nil {
+			if err := writeRow(bw, firstRow); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
+			if err := writeRow(bw, row); err != nil {
+				return err
+			}
+		}
+		if _, err := bw.WriteString("</sheetData></worksheet>"); err != nil {
+			return err
+		}
+		return bw.Flush()
+	}
+	if err := writeSheet("xl/worksheets/sheet1.xml", header, t.Rows); err != nil {
+		return nil, err
+	}
+	if err := writeSheet("xl/worksheets/sheet2.xml", nil, [][]*string{{&t.Scope}}); err != nil {
+		return nil, err
 	}
 	if err := z.Close(); err != nil {
 		return nil, err

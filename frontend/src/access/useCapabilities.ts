@@ -91,15 +91,30 @@ export function ensureCapabilities(profile: string, authEpoch = 0) {
   loadCapabilities(profile, authEpoch, rec?.loadedEpoch !== authEpoch).catch(() => {});
 }
 
+function subscribe(cb: () => void) {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
+function getAllSnapshot(): Record<string, CapabilityRecord> {
+  return records;
+}
+
+export function getCapabilityRecord(profile: string | undefined): CapabilityRecord {
+  return profile ? records[profile] ?? EMPTY_RECORD : EMPTY_RECORD;
+}
+
 export function useAllCapabilities(): Record<string, CapabilityRecord> {
+  return useSyncExternalStore(subscribe, getAllSnapshot);
+}
+
+/** Subscribes only to one workspace's capability record so other workspaces don't trigger re-renders. */
+export function useCapabilityRecord(profile: string | undefined): CapabilityRecord {
   return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => records,
+    subscribe,
+    () => (profile ? records[profile] ?? EMPTY_RECORD : EMPTY_RECORD),
   );
 }
 
@@ -109,8 +124,7 @@ export function useAllCapabilities(): Record<string, CapabilityRecord> {
  * side-by-side keeps each workspace's capabilities loaded simultaneously.
  */
 export function useCapabilities(profile: string | undefined, authEpoch: number, user?: string): CapabilityState {
-  const all = useAllCapabilities();
-  const rec = profile ? all[profile] ?? EMPTY_RECORD : EMPTY_RECORD;
+  const rec = useCapabilityRecord(profile);
 
   useEffect(() => {
     if (!profile) return;

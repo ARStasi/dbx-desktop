@@ -164,8 +164,8 @@ func (s *NotebookService) runServerless(profile, notebookPath, code, runID strin
 }
 
 func (s *NotebookService) kernelIdentity(profile string) string {
-	s.pool.mu.Lock()
-	defer s.pool.mu.Unlock()
+	s.pool.mu.RLock()
+	defer s.pool.mu.RUnlock()
 	if c := s.pool.clients[profile]; c != nil && c.connectedUser != "" {
 		return profile + "\x00" + c.api.Config.Host + "\x00" + c.connectedUser
 	}

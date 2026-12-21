@@ -57,9 +57,10 @@ type GenieService struct {
 	emit     func(geniecli.StreamEvent)
 	detectFn func(ctx context.Context) geniecli.Info
 
-	mu      sync.Mutex
-	info    *geniecli.Info
-	running map[string]context.CancelFunc
+	mu       sync.Mutex
+	detectMu sync.Mutex
+	info     *geniecli.Info
+	running  map[string]context.CancelFunc
 }
 
 // NewGenieService creates a GenieService sharing the workspace service's config
@@ -74,19 +75,38 @@ func NewGenieService(ws *WorkspaceService) *GenieService {
 // Status reports whether the Genie Code CLI is installed and whether the
 // Databricks CLI meets Genie's minimum version requirement.
 func (s *GenieService) Status(refresh bool) geniecli.Info {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.info == nil || refresh {
-		var info geniecli.Info
-		if s.detectFn != nil {
-			info = s.detectFn(context.Background())
-		} else {
-			db := s.ws.cliInfo(refresh)
-			info = geniecli.Detect(context.Background(), db)
+	if !refresh {
+		s.mu.Lock()
+		if s.info != nil {
+			info := *s.info
+			s.mu.Unlock()
+			return info
 		}
-		s.info = &info
+		s.mu.Unlock()
 	}
-	return *s.info
+	// Run CLI detection outside s.mu so Cancel() and Run() never stall.
+	s.detectMu.Lock()
+	defer s.detectMu.Unlock()
+	if !refresh {
+		s.mu.Lock()
+		if s.info != nil {
+			info := *s.info
+			s.mu.Unlock()
+			return info
+		}
+		s.mu.Unlock()
+	}
+	var info geniecli.Info
+	if s.detectFn != nil {
+		info = s.detectFn(context.Background())
+	} else {
+		db := s.ws.cliInfo(refresh)
+		info = geniecli.Detect(context.Background(), db)
+	}
+	s.mu.Lock()
+	s.info = &info
+	s.mu.Unlock()
+	return info
 }
 
 // Doctor runs `genie doctor --json` against the chosen workspace profile.

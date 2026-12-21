@@ -138,37 +138,56 @@ func (s *ProjectService) ListProjects() ([]ProjectSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ProjectSummary, 0, len(prefs.Projects))
-	for _, p := range prefs.Projects {
-		st, err := os.Stat(p.Path)
-		exists := err == nil && st.IsDir()
-		sum := ProjectSummary{
-			ID:            p.ID,
-			Name:          p.Name,
-			Path:          p.Path,
-			Exists:        exists,
-			ActiveStage:   p.ActiveStage,
-			StageProfiles: cloneMap(p.StageProfiles),
-			LastOpenedAt:  p.LastOpenedAt,
-		}
-		if exists {
-			bundle, _ := projects.LoadBundle(p.Path)
-			sum.HasBundle = bundle.Exists
-			pipe, _ := projects.LoadPipeline(p.Path, bundle)
-			sum.StageCount = len(pipe.Stages)
-			if sum.ActiveStage == "" && len(pipe.Stages) > 0 {
-				sum.ActiveStage = pipe.Stages[0].Name
-			}
-			_, wfErr := os.Stat(filepath.Join(p.Path, filepath.FromSlash(projects.WorkflowRelPath)))
-			sum.HasWorkflow = wfErr == nil
-			if gs, err := gitcli.Status(context.Background(), p.Path); err == nil && gs.IsRepo {
-				sum.IsGitRepo = true
-				sum.GitBranch = gs.Branch
-				sum.GitClean = gs.Clean
-			}
-		}
-		out = append(out, sum)
+	n := len(prefs.Projects)
+	out := make([]ProjectSummary, n)
+	if n == 0 {
+		return out, nil
 	}
+	workers := min(6, n)
+	ch := make(chan int, n)
+	for i := range n {
+		ch <- i
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for idx := range ch {
+				p := prefs.Projects[idx]
+				st, err := os.Stat(p.Path)
+				exists := err == nil && st.IsDir()
+				sum := ProjectSummary{
+					ID:            p.ID,
+					Name:          p.Name,
+					Path:          p.Path,
+					Exists:        exists,
+					ActiveStage:   p.ActiveStage,
+					StageProfiles: cloneMap(p.StageProfiles),
+					LastOpenedAt:  p.LastOpenedAt,
+				}
+				if exists {
+					bundle, _ := projects.LoadBundle(p.Path)
+					sum.HasBundle = bundle.Exists
+					pipe, _ := projects.LoadPipeline(p.Path, bundle)
+					sum.StageCount = len(pipe.Stages)
+					if sum.ActiveStage == "" && len(pipe.Stages) > 0 {
+						sum.ActiveStage = pipe.Stages[0].Name
+					}
+					_, wfErr := os.Stat(filepath.Join(p.Path, filepath.FromSlash(projects.WorkflowRelPath)))
+					sum.HasWorkflow = wfErr == nil
+					if gs, err := gitcli.QuickStatus(context.Background(), p.Path); err == nil && gs.IsRepo {
+						sum.IsGitRepo = true
+						sum.GitBranch = gs.Branch
+						sum.GitClean = gs.Clean
+					}
+				}
+				out[idx] = sum
+			}
+		}()
+	}
+	wg.Wait()
 	return out, nil
 }
 
@@ -306,6 +325,43 @@ func (s *ProjectService) RemoveProject(id string) error {
 	return s.ws.store.SetProjects(prefs)
 }
 
+// loadProjectConfig loads entry, bundle, pipeline, and stage profile bindings
+// without walking the project file tree or scanning all resource definitions.
+func (s *ProjectService) loadProjectConfig(id string) (ProjectDetail, error) {
+	entry, err := s.findEntry(id)
+	if err != nil {
+		return ProjectDetail{}, err
+	}
+	st, statErr := os.Stat(entry.Path)
+	exists := statErr == nil && st.IsDir()
+	if !exists {
+		return ProjectDetail{
+			Entry:         entry,
+			Exists:        false,
+			Files:         []projects.FileNode{},
+			StageProfiles: cloneMap(entry.StageProfiles),
+		}, nil
+	}
+	bundle, _ := projects.LoadBundle(entry.Path)
+	pipe, err := projects.LoadPipeline(entry.Path, bundle)
+	if err != nil {
+		return ProjectDetail{}, err
+	}
+	_, wfErr := os.Stat(filepath.Join(entry.Path, filepath.FromSlash(projects.WorkflowRelPath)))
+	bindings := s.autoBindProfiles(pipe, entry.StageProfiles)
+	if entry.ActiveStage == "" && len(pipe.Stages) > 0 {
+		entry.ActiveStage = pipe.Stages[0].Name
+	}
+	return ProjectDetail{
+		Entry:         entry,
+		Exists:        true,
+		Bundle:        bundle,
+		Pipeline:      pipe,
+		HasWorkflow:   wfErr == nil,
+		StageProfiles: bindings,
+	}, nil
+}
+
 // LoadProject loads the full file tree, bundle manifest, pipeline config,
 // Lakeflow Jobs/Pipelines inventory, and resolved stage profile bindings.
 func (s *ProjectService) LoadProject(id string) (ProjectDetail, error) {
@@ -324,21 +380,48 @@ func (s *ProjectService) LoadProject(id string) (ProjectDetail, error) {
 		}, nil
 	}
 
-	files, err := projects.ScanTree(entry.Path)
-	if err != nil {
-		return ProjectDetail{}, err
+	var (
+		files     []projects.FileNode
+		filesErr  error
+		inv       projects.ResourceInventory
+		invErr    error
+		bundle    projects.BundleManifest
+		pipe      projects.PipelineConfig
+		pipeErr   error
+		bindings  map[string]string
+		hasWf     bool
+		wg        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		files, filesErr = projects.ScanTree(entry.Path)
+	}()
+	go func() {
+		defer wg.Done()
+		inv, invErr = projects.ListResources(entry.Path)
+	}()
+	go func() {
+		defer wg.Done()
+		bundle, _ = projects.LoadBundle(entry.Path)
+		pipe, pipeErr = projects.LoadPipeline(entry.Path, bundle)
+		if pipeErr == nil {
+			bindings = s.autoBindProfiles(pipe, entry.StageProfiles)
+		}
+		_, wfErr := os.Stat(filepath.Join(entry.Path, filepath.FromSlash(projects.WorkflowRelPath)))
+		hasWf = wfErr == nil
+	}()
+	wg.Wait()
+
+	if filesErr != nil {
+		return ProjectDetail{}, filesErr
 	}
-	bundle, _ := projects.LoadBundle(entry.Path)
-	pipe, err := projects.LoadPipeline(entry.Path, bundle)
-	if err != nil {
-		return ProjectDetail{}, err
+	if pipeErr != nil {
+		return ProjectDetail{}, pipeErr
 	}
-	inv, err := projects.ListResources(entry.Path)
-	if err != nil {
-		return ProjectDetail{}, err
+	if invErr != nil {
+		return ProjectDetail{}, invErr
 	}
-	_, wfErr := os.Stat(filepath.Join(entry.Path, filepath.FromSlash(projects.WorkflowRelPath)))
-	bindings := s.autoBindProfiles(pipe, entry.StageProfiles)
 
 	if entry.ActiveStage == "" && len(pipe.Stages) > 0 {
 		entry.ActiveStage = pipe.Stages[0].Name
@@ -351,7 +434,7 @@ func (s *ProjectService) LoadProject(id string) (ProjectDetail, error) {
 		Bundle:        bundle,
 		Pipeline:      pipe,
 		Resources:     inv,
-		HasWorkflow:   wfErr == nil,
+		HasWorkflow:   hasWf,
 		StageProfiles: bindings,
 	}, nil
 }
@@ -529,7 +612,7 @@ func (s *ProjectService) SavePipelineResource(projectID string, pipe projects.Pi
 
 // ResolveStageVars substitutes ${var.*} and ${bundle.target} for local IDE runs.
 func (s *ProjectService) ResolveStageVars(projectID, stageName, text string) (projects.ResolvedText, error) {
-	detail, err := s.LoadProject(projectID)
+	detail, err := s.loadProjectConfig(projectID)
 	if err != nil {
 		return projects.ResolvedText{}, err
 	}
@@ -663,7 +746,7 @@ func (s *ProjectService) CancelBundleRun(runID string) {
 // summary, ensures the branch is pushed, and creates a GitHub / GHE PR for
 // enterprise stage-gated approval.
 func (s *ProjectService) PromoteStageViaPR(projectID, stageName, branchName, title, notes string, includePlan, draft bool) (PromotionPRResult, error) {
-	detail, err := s.LoadProject(projectID)
+	detail, err := s.loadProjectConfig(projectID)
 	if err != nil {
 		return PromotionPRResult{}, err
 	}
@@ -788,7 +871,7 @@ func buildPromotionPRBody(projectName string, st projects.StageConfig, val bundl
 }
 
 func (s *ProjectService) bundleOpts(projectID, stageName, runID string) (bundles.Options, projects.StageConfig, string, error) {
-	detail, err := s.LoadProject(projectID)
+	detail, err := s.loadProjectConfig(projectID)
 	if err != nil {
 		return bundles.Options{}, projects.StageConfig{}, "", err
 	}

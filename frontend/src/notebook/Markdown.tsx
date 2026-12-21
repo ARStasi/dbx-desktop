@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { openExternal } from "../lib";
 
 /**
@@ -7,9 +7,9 @@ import { openExternal } from "../lib";
  * HTML is shown as text, never parsed, so a shared notebook cannot inject
  * markup or scripts into the app.
  */
-export function Markdown(props: { text: string }) {
+export const Markdown = memo(function Markdown(props: { text: string }) {
   return <div className="md">{blocks(props.text)}</div>;
-}
+});
 
 function blocks(text: string): ReactNode[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");

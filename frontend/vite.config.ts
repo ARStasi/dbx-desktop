@@ -9,5 +9,30 @@ export default defineConfig({
     port: Number(process.env.WAILS_VITE_PORT) || 9245,
     strictPort: true,
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-codemirror",
+              test: /[\\/]node_modules[\\/](@codemirror|@lezer|codemirror)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: "vendor-sql-formatter",
+              test: /[\\/]node_modules[\\/]sql-formatter[\\/]/,
+              priority: 25,
+            },
+          ],
+        },
+      },
+    },
+  },
   plugins: [react(), wails("./bindings")],
 });

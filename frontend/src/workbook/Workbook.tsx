@@ -7,7 +7,7 @@ import {
   type WorkbookFile,
 } from "../../bindings/dbx-desktop";
 import type { Result } from "../../bindings/dbx-desktop/internal/sqlexec/models";
-import { useAllCapabilities } from "../access/useCapabilities";
+import { useCapabilityRecord } from "../access/useCapabilities";
 import { ConfirmDialog } from "../dialogs";
 import { errorText } from "../lib";
 import { Markdown } from "../notebook/Markdown";
@@ -45,7 +45,7 @@ export function Workbook({
   onClose: () => void;
 }) {
   const profile = ws.profile.name;
-  const caps = useAllCapabilities()[profile]?.caps;
+  const caps = useCapabilityRecord(profile).caps;
   const [book, setBook] = useState<Book>(() => {
     const b = blankBook(seed.sql);
     if (seed.layout && seed.layout.view !== "Grid")

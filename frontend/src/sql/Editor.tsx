@@ -7,8 +7,13 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { sql, SQLDialect } from "@codemirror/lang-sql";
 import { tags as t } from "@lezer/highlight";
 import { statementAt } from "../sqlsplit";
-import { formatSql, mapOffset } from "./format";
 import { placeBlock } from "./catalogs";
+
+let formatModPromise: Promise<typeof import("./format")> | null = null;
+function loadFormatModule() {
+  if (!formatModPromise) formatModPromise = import("./format");
+  return formatModPromise;
+}
 
 /**
  * Inserts text at the selection and focuses the editor. A block, such as a
@@ -44,7 +49,7 @@ export interface EditorHandle {
   runTarget(): string;
   focus(): void;
   /** Formats the selection, or the whole document when nothing is selected. Throws if the SQL cannot be parsed. */
-  format(): void;
+  format(): Promise<void>;
   /** Moves a document's undo history to a new key after its file is renamed. */
   rename(oldKey: string, newKey: string): void;
   /** Drops a closed document's saved state. */
@@ -219,16 +224,19 @@ export const Editor = forwardRef<
     focus() {
       view.current?.focus();
     },
-    format() {
+    async format() {
       const v = view.current;
       if (!v) return;
-      const sel = v.state.selection.main;
+      const { formatSql, mapOffset } = await loadFormatModule();
+      const cur = view.current;
+      if (!cur || cur !== v) return;
+      const sel = cur.state.selection.main;
       const from = sel.empty ? 0 : sel.from;
-      const to = sel.empty ? v.state.doc.length : sel.to;
-      const before = v.state.sliceDoc(from, to);
+      const to = sel.empty ? cur.state.doc.length : sel.to;
+      const before = cur.state.sliceDoc(from, to);
       const after = formatSql(before);
       if (after !== before) {
-        v.dispatch({
+        cur.dispatch({
           changes: { from, to, insert: after },
           // Keep a formatted selection selected; otherwise keep the cursor on the same code.
           selection: sel.empty
@@ -238,7 +246,7 @@ export const Editor = forwardRef<
           userEvent: "input.format",
         });
       }
-      v.focus();
+      cur.focus();
     },
     rename(oldKey, newKey) {
       const st = states.current.get(oldKey);

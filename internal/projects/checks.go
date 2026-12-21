@@ -137,7 +137,7 @@ func LoadChecks(root, stage string, discovered []string) ([]Check, error) {
 				return nil, errors.New("notebook tests require a Python source file")
 			}
 			for k := range c.Parameters {
-				if !testID.MatchString(k) || regexp.MustCompile("(?i)password|token|secret|credential|api.?key").MatchString(k) {
+				if !testID.MatchString(k) || sensitiveParamRe.MatchString(k) {
 					return nil, errors.New("use non-sensitive notebook parameter names only")
 				}
 			}
@@ -165,9 +165,14 @@ func LoadChecks(root, stage string, discovered []string) ([]Check, error) {
 	return checks, nil
 }
 
+var (
+	sensitiveParamRe = regexp.MustCompile("(?i)password|token|secret|credential|api.?key")
+	selectPrefixRe   = regexp.MustCompile("(?i)^select\\b")
+)
+
 func AssertionSQL(c Check, sql string) (string, string, error) {
 	sql = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql), ";"))
-	if !regexp.MustCompile("(?i)^select\\b").MatchString(sql) || strings.Contains(sql, ";") {
+	if !selectPrefixRe.MatchString(sql) || strings.Contains(sql, ";") {
 		return "", "", errors.New("SQL checks accept a single SELECT")
 	}
 	value := "COUNT(*)"

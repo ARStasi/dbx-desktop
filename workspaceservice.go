@@ -13,6 +13,7 @@ import (
 	"github.com/databricks/databricks-sdk-go/service/iam"
 	"github.com/databricks/databricks-sdk-go/service/jobs"
 	"github.com/databricks/databricks-sdk-go/service/sql"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"dbx-desktop/internal/dbcfg"
 	"dbx-desktop/internal/dbcli"
@@ -110,10 +111,20 @@ type WorkspaceService struct {
 	pool *clientPool
 
 	mu          sync.Mutex
+	cliMu       sync.Mutex
 	cli         *dbcli.Info
 	cancelLogin context.CancelFunc
 	recoveries  map[string]pendingRecovery
 	imports     map[string]pendingImport
+}
+
+// ServiceStartup warms Databricks CLI detection asynchronously while the
+// webview initializes so the first Status or Connect call is instant.
+func (s *WorkspaceService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	go func() {
+		_ = s.cliInfo(false)
+	}()
+	return nil
 }
 
 // NewWorkspaceService resolves the config and settings locations.
@@ -146,13 +157,33 @@ func (s *WorkspaceService) Status(refresh bool) AppStatus {
 }
 
 func (s *WorkspaceService) cliInfo(refresh bool) dbcli.Info {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cli == nil || refresh {
-		info := dbcli.Detect(context.Background())
-		s.cli = &info
+	if !refresh {
+		s.mu.Lock()
+		if s.cli != nil {
+			info := *s.cli
+			s.mu.Unlock()
+			return info
+		}
+		s.mu.Unlock()
 	}
-	return *s.cli
+	// Serialize probes via cliMu without holding s.mu so login cancellation,
+	// recovery/import previews, and cached reads never stall on CLI detection.
+	s.cliMu.Lock()
+	defer s.cliMu.Unlock()
+	if !refresh {
+		s.mu.Lock()
+		if s.cli != nil {
+			info := *s.cli
+			s.mu.Unlock()
+			return info
+		}
+		s.mu.Unlock()
+	}
+	info := dbcli.Detect(context.Background())
+	s.mu.Lock()
+	s.cli = &info
+	s.mu.Unlock()
+	return info
 }
 
 // ListWorkspaces returns every profile in the config file with its metadata.
@@ -216,14 +247,18 @@ func (s *WorkspaceService) SuggestProfileName(rawHost string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	profiles, err := dbcfg.List(s.cfgPath)
+	if err != nil {
+		return "", err
+	}
+	taken := make(map[string]struct{}, len(profiles))
+	for _, p := range profiles {
+		taken[p.Name] = struct{}{}
+	}
 	base := dbcfg.SuggestName(host)
 	name := base
 	for i := 2; ; i++ {
-		exists, err := dbcfg.Exists(s.cfgPath, name)
-		if err != nil {
-			return "", err
-		}
-		if !exists {
+		if _, exists := taken[name]; !exists {
 			return name, nil
 		}
 		name = fmt.Sprintf("%s-%d", base, i)

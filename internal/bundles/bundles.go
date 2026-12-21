@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+var planTextLineRe = regexp.MustCompile(`^\s*([+~!-]|create|update|delete|recreate)\s+(resources\.[a-zA-Z0-9_.-]+)(.*)$`)
+
 // Options configures a single Databricks CLI bundle invocation.
 type Options struct {
 	RunID      string
@@ -318,10 +320,9 @@ func ParsePlanOutput(raw string) []PlanChange {
 	}
 
 	// Fallback: parse text lines like `+ resources.jobs.my_job` or `~ resources.pipelines.etl`
-	lineRe := regexp.MustCompile(`^\s*([+~!-]|create|update|delete|recreate)\s+(resources\.[a-zA-Z0-9_.-]+)(.*)$`)
 	var out []PlanChange
 	for _, line := range strings.Split(trimmed, "\n") {
-		m := lineRe.FindStringSubmatch(line)
+		m := planTextLineRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}

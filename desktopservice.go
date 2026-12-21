@@ -56,6 +56,7 @@ type desktopNotifier interface {
 // existing window preserves its JS run chains, results and Python sessions.
 type DesktopService struct {
 	store             *settings.Store
+	meta              *queries.MetaStore
 	notifier          desktopNotifier
 	mu                sync.Mutex
 	prefs             settings.DesktopPrefs
@@ -71,7 +72,12 @@ func NewDesktopService(store *settings.Store) (*DesktopService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &DesktopService{store: store, notifier: notifications.New(), prefs: prefs}, nil
+	return &DesktopService{
+		store:    store,
+		meta:     queries.NewMetaStore(filepath.Join(store.Dir(), "scratchmeta")),
+		notifier: notifications.New(),
+		prefs:    prefs,
+	}, nil
 }
 
 func (s *DesktopService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
@@ -215,6 +221,9 @@ func (s *DesktopService) scratchRoot() (string, error) {
 }
 
 func (s *DesktopService) metaStore() *queries.MetaStore {
+	if s.meta != nil {
+		return s.meta
+	}
 	return queries.NewMetaStore(filepath.Join(s.store.Dir(), "scratchmeta"))
 }
 
@@ -248,12 +257,23 @@ func (s *DesktopService) SearchAllScratchpads(profile, query string, tags []stri
 }
 
 // AllScratchpadTags returns every unique tag across SQL and Python scratchpads
-// for a workspace.
+// for a workspace without opening every .py file to detect its kind.
 func (s *DesktopService) AllScratchpadTags(profile string) ([]string, error) {
-	all, err := s.SearchAllScratchpads(profile, "", nil)
+	root, err := s.scratchRoot()
 	if err != nil {
 		return nil, err
 	}
+	sqlDir := queries.Dir(root, profile)
+	nbDir := filepath.Join(sqlDir, "notebooks")
+	sqlFiles, err := queries.List(sqlDir)
+	if err != nil {
+		return nil, err
+	}
+	nbFiles, err := queries.ListExt(nbDir, queries.Notebook)
+	if err != nil {
+		return nil, err
+	}
+	all := append(sqlFiles, nbFiles...)
 	return s.metaStore().AllTags(profile, all), nil
 }
 
@@ -373,10 +393,11 @@ func (s *DesktopService) attach(app *application.App, window *application.Webvie
 	}
 	tray := app.SystemTray.New()
 	tray.SetTooltip("dbx-desktop")
-	tray.SetIcon(trayIcon(false))
+	lightIcon := trayIcon(false)
+	tray.SetIcon(lightIcon)
 	tray.SetDarkModeIcon(trayIcon(true))
 	if runtime.GOOS == "darwin" {
-		tray.SetTemplateIcon(trayIcon(false))
+		tray.SetTemplateIcon(lightIcon)
 	}
 	menu := app.NewMenu()
 	menu.Add("Open dbx-desktop").OnClick(func(*application.Context) { restore() })

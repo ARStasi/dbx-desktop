@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TableRef, VolumeEntry, VolumeSummary } from "../../bindings/dbx-desktop";
 import type { VisibilityPrefs } from "../../bindings/dbx-desktop/internal/settings/models";
 import type { Column } from "../../bindings/dbx-desktop/internal/sqlexec/models";
@@ -801,7 +801,7 @@ function CatalogHelp(props: { includeVolumes: boolean; onClose: () => void }) {
  * volumes (with folders & files) in one tree, with pinned favorites above the
  * full list. Shared per workspace across SQL and Notebooks.
  */
-export function CatalogTree(props: {
+export const CatalogTree = memo(function CatalogTree(props: {
   profile: string;
   authEpoch?: number;
   includeVolumes?: boolean;
@@ -839,7 +839,8 @@ export function CatalogTree(props: {
     snap.prefs.visible.length > 0 ||
     !!props.visibility?.hideSystemCatalogs ||
     (props.visibility?.hiddenCatalogs?.length ?? 0) > 0;
-  const q = filter.trim();
+  const deferredFilter = useDeferredValue(filter);
+  const q = deferredFilter.trim();
 
   const t: TreeCtx = {
     schemas: snap.schemas,
@@ -1035,4 +1036,4 @@ export function CatalogTree(props: {
       </div>
     </div>
   );
-}
+});

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -641,6 +643,11 @@ func (s *Store) SetCloudWatch(watch map[string][]string) error {
 type Store struct {
 	path string
 	mu   sync.Mutex
+
+	cacheValid    bool
+	cacheNotExist bool
+	cacheInfo     os.FileInfo
+	cached        data
 }
 
 // DefaultPath returns <user config dir>/dbx-desktop/settings.json, or the
@@ -683,7 +690,94 @@ func (s *Store) SetQueriesDir(dir string) error {
 	return s.write(d)
 }
 
+func cloneWorkspaceMeta(m WorkspaceMeta) WorkspaceMeta {
+	m.Tags = slices.Clone(m.Tags)
+	m.Attributes = maps.Clone(m.Attributes)
+	m.Visibility.HiddenViews = slices.Clone(m.Visibility.HiddenViews)
+	m.Visibility.HiddenCatalogs = slices.Clone(m.Visibility.HiddenCatalogs)
+	return m
+}
+
+func cloneData(src data) data {
+	out := data{
+		Active:     src.Active,
+		QueriesDir: src.QueriesDir,
+		Workspaces: make(map[string]WorkspaceMeta, len(src.Workspaces)),
+		SQL:        make(map[string]SQLState, len(src.SQL)),
+		Catalogs:   make(map[string]CatalogPrefs, len(src.Catalogs)),
+		Notebooks:  make(map[string]NotebookState, len(src.Notebooks)),
+		Volumes:    make(map[string]VolumePrefs, len(src.Volumes)),
+		Secrets:    make(map[string]SecretsPrefs, len(src.Secrets)),
+	}
+	for k, v := range src.Workspaces {
+		out.Workspaces[k] = cloneWorkspaceMeta(v)
+	}
+	for k, v := range src.SQL {
+		v.Tabs = slices.Clone(v.Tabs)
+		out.SQL[k] = v
+	}
+	for k, v := range src.Catalogs {
+		v.Visible = slices.Clone(v.Visible)
+		v.Favorites = slices.Clone(v.Favorites)
+		out.Catalogs[k] = v
+	}
+	for k, v := range src.Notebooks {
+		v.Tabs = slices.Clone(v.Tabs)
+		out.Notebooks[k] = v
+	}
+	for k, v := range src.Volumes {
+		v.Bookmarks = slices.Clone(v.Bookmarks)
+		out.Volumes[k] = v
+	}
+	for k, v := range src.Secrets {
+		v.PinnedSchemas = slices.Clone(v.PinnedSchemas)
+		out.Secrets[k] = v
+	}
+	if src.CloudWatch != nil {
+		out.CloudWatch = make(map[string][]string, len(src.CloudWatch))
+		for k, v := range src.CloudWatch {
+			out.CloudWatch[k] = slices.Clone(v)
+		}
+	}
+	if src.Desktop != nil {
+		cp := *src.Desktop
+		out.Desktop = &cp
+	}
+	if src.Explorer != nil {
+		cp := *src.Explorer
+		cp.BadgeAttributes = slices.Clone(cp.BadgeAttributes)
+		cp.CollapsedGroups = slices.Clone(cp.CollapsedGroups)
+		cp.CustomGroups = slices.Clone(cp.CustomGroups)
+		cp.OpenWorkspaces = slices.Clone(cp.OpenWorkspaces)
+		out.Explorer = &cp
+	}
+	if src.Projects != nil {
+		cp := *src.Projects
+		if src.Projects.Projects != nil {
+			cp.Projects = make([]ProjectEntry, len(src.Projects.Projects))
+			for i, p := range src.Projects.Projects {
+				p.StageProfiles = maps.Clone(p.StageProfiles)
+				cp.Projects[i] = p
+			}
+		}
+		out.Projects = &cp
+	}
+	return out
+}
+
+func sameFileStat(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
+}
+
 func (s *Store) read() (data, error) {
+	info, statErr := os.Stat(s.path)
+	if statErr == nil && s.cacheValid && !s.cacheNotExist && sameFileStat(info, s.cacheInfo) {
+		return cloneData(s.cached), nil
+	}
+	if errors.Is(statErr, os.ErrNotExist) && s.cacheValid && s.cacheNotExist {
+		return cloneData(s.cached), nil
+	}
+
 	d := data{
 		Workspaces: map[string]WorkspaceMeta{},
 		SQL:        map[string]SQLState{},
@@ -692,8 +786,19 @@ func (s *Store) read() (data, error) {
 		Volumes:    map[string]VolumePrefs{},
 		Secrets:    map[string]SecretsPrefs{},
 	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		s.cached = cloneData(d)
+		s.cacheValid = true
+		s.cacheNotExist = true
+		s.cacheInfo = nil
+		return d, nil
+	}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
+		s.cached = cloneData(d)
+		s.cacheValid = true
+		s.cacheNotExist = true
+		s.cacheInfo = nil
 		return d, nil
 	}
 	if err != nil {
@@ -720,6 +825,12 @@ func (s *Store) read() (data, error) {
 	if d.Secrets == nil {
 		d.Secrets = map[string]SecretsPrefs{}
 	}
+	if statErr == nil {
+		s.cached = cloneData(d)
+		s.cacheValid = true
+		s.cacheNotExist = false
+		s.cacheInfo = info
+	}
 	return d, nil
 }
 
@@ -736,7 +847,16 @@ func (s *Store) write(d data) error {
 		return fmt.Errorf("write settings: %w", err)
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
+		s.cacheValid = false
 		return fmt.Errorf("write settings: %w", err)
+	}
+	if info, err := os.Stat(s.path); err == nil {
+		s.cached = cloneData(d)
+		s.cacheValid = true
+		s.cacheNotExist = false
+		s.cacheInfo = info
+	} else {
+		s.cacheValid = false
 	}
 	return nil
 }

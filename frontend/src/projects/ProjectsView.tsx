@@ -55,7 +55,7 @@ import { ProjectSecretsPanel } from "../secrets/ProjectSecretsPanel";
 import { CompareDialog } from "./CompareDialog";
 import { PythonDialog, SearchDialog } from "./ProjectTools";
 import { useWorkspaceConnection, connectWorkspace } from "../workspaces/connectionStore";
-import {useAllCapabilities} from "../access/useCapabilities";
+import { useCapabilityRecord } from "../access/useCapabilities";
 import { ChecksDialog } from "./ChecksDialog";
 import { enabled } from "../shared/features";
 import "./projects.css";
@@ -268,15 +268,30 @@ export function ProjectsView(props: {
     })();
   }, [props.initialRequest, loadList, props.onConsumeRequest]);
 
-  // Subscribe to streaming DABs bundle events
+  // Subscribe to streaming DABs bundle events, batching rapid log lines per frame.
   useEffect(() => {
+    const pendingLines: string[] = [];
+    let rafId = 0;
+    const flush = () => {
+      rafId = 0;
+      if (pendingLines.length === 0) return;
+      const batch = pendingLines.splice(0, pendingLines.length);
+      setConsoleOpen(true);
+      setBundleLogs((prev) => {
+        const combined = prev.length + batch.length > 400 ? [...prev.slice(-(400 - batch.length)), ...batch] : [...prev, ...batch];
+        return combined;
+      });
+    };
     const off = Events.On("bundle-event", (event) => {
       const ev = event.data as BundleStreamEvent;
       if (!ev || ev.projectId !== activeId) return;
-      setConsoleOpen(true);
-      setBundleLogs((prev) => [...prev.slice(-400), ev.line]);
+      pendingLines.push(ev.line);
+      if (!rafId) rafId = requestAnimationFrame(flush);
     });
-    return () => off();
+    return () => {
+      off();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [activeId]);
 
   const stages = detail?.pipeline.stages ?? [];
@@ -286,7 +301,7 @@ export function ProjectsView(props: {
   const activeSec = activeWs ? effectiveSecurity(activeWs.meta) : null;
 
   const stageConnection = useWorkspaceConnection(activeProfile);
-  const access=useAllCapabilities()[activeProfile];
+  const access = useCapabilityRecord(activeProfile);
   const completion=useMemo(() => {
     if (!activeWs || !activeStage || stageConnection.status!=="connected" || access?.caps?.authError || access?.caps?.unityCatalog==="no") return undefined;
     const defaults = activeWs.meta.execution;
@@ -1183,9 +1198,9 @@ export function ProjectsView(props: {
                               setDirty(true);
                             }}
                             onRun={() => executeSQL(sqlEditorRef.current?.runTarget() || content)}
-                            onFormat={() => {
+                            onFormat={async () => {
                               try {
-                                sqlEditorRef.current?.format();
+                                await sqlEditorRef.current?.format();
                               } catch (e) {
                                 setError(errorText(e));
                               }

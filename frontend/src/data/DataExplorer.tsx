@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { WorkspaceService, type Workspace } from "../../bindings/dbx-desktop";
 import type { Identity, Location, Table } from "../../bindings/dbx-desktop/internal/discovery/models";
-import { capabilityHas, useAllCapabilities } from "../access/useCapabilities";
+import { capabilityHas, useCapabilityRecord } from "../access/useCapabilities";
 import { displayName, errorText, openExternal } from "../lib";
 import { sameIdentity, type ResourceRef } from "../shared/resource";
 import { effectiveSecurity, isViewVisible } from "../workspaces/model";
@@ -78,7 +78,7 @@ type Selection = { scope: Location; column?: string };
 
 export function DataExplorer(props: Props) {
   const profile = props.workspace.profile.name;
-  const caps = useAllCapabilities()[profile]?.caps;
+  const caps = useCapabilityRecord(profile).caps;
   const identity = useMemo(
     () => ({ profile, user: caps?.user ?? "", workspaceId: caps?.workspaceId ?? "" }),
     [profile, caps?.user, caps?.workspaceId],

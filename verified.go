@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/databricks/databricks-sdk-go/service/catalog"
 	"github.com/databricks/databricks-sdk-go/service/iam"
 )
 
@@ -34,16 +35,34 @@ func (s *WorkspaceService) verifiedClient(ctx context.Context, profile, user, wo
 		return nil, errors.New("workspace connection changed, reconnect before continuing")
 	}
 	err = c.checks.do(ctx, identityKey{user, workspaceID}, func(check context.Context) error {
-		me, err := c.me.Me(check, iam.MeRequest{})
-		if err != nil {
-			return errors.New(cleanErr(err))
+		var (
+			me     *iam.User
+			meErr  error
+			ms     *catalog.MetastoreAssignment
+			msErr  error
+			wg     sync.WaitGroup
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			me, meErr = c.me.Me(check, iam.MeRequest{})
+		}()
+		if workspaceID != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ms, msErr = c.metastores.Current(check)
+			}()
+		}
+		wg.Wait()
+		if meErr != nil {
+			return errors.New(cleanErr(meErr))
 		}
 		if me.UserName != user {
 			return errors.New("signed-in identity changed, reconnect before continuing")
 		}
 		if workspaceID != "" {
-			m, err := c.metastores.Current(check)
-			if err != nil || m.WorkspaceId <= 0 || strconv.FormatInt(m.WorkspaceId, 10) != workspaceID {
+			if msErr != nil || ms == nil || ms.WorkspaceId <= 0 || strconv.FormatInt(ms.WorkspaceId, 10) != workspaceID {
 				return errors.New("cannot verify this workspace ID, check your connection")
 			}
 		}
@@ -59,8 +78,8 @@ func (s *WorkspaceService) verifiedClient(ctx context.Context, profile, user, wo
 }
 
 func (p *clientPool) connected(profile, user string) *apiClients {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	c := p.clients[profile]
 	if c == nil || c.connectedUser != user || user == "" {
 		return nil

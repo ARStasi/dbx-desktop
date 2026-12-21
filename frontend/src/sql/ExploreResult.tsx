@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../dialogs";
 import { SQLService } from "../../bindings/dbx-desktop";
 import type { Result } from "../../bindings/dbx-desktop/internal/sqlexec/models";
@@ -6,8 +6,8 @@ import { errorText } from "../lib";
 import { ResultsGrid, type Selection } from "./ResultsGrid";
 import {
   aggregationDraft,
+  buildFieldLabels,
   displayCell,
-  fieldLabel,
   initialLayout,
   pivotTable,
   project,
@@ -29,7 +29,7 @@ function pretty(value: string) {
   return value;
 }
 
-export function ExploreResult(props: {
+export const ExploreResult = memo(function ExploreResult(props: {
   result: Result;
   layout: Layout;
   onChange: (layout: Layout) => void;
@@ -51,9 +51,11 @@ export function ExploreResult(props: {
   const [column, setColumn] = useState(0);
   const [exportFormat, reviewExport] = useState("");
   const [message, setMessage] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const label = (i: number) => fieldLabel(cols, i);
+  const labels = useMemo(() => buildFieldLabels(cols), [cols]);
+  const label = useCallback((i: number) => labels[i] ?? "", [labels]);
   const patch = (change: Partial<Layout>) => {
     select(undefined);
     onChange({ ...layout, ...change });
@@ -66,9 +68,10 @@ export function ExploreResult(props: {
       ),
     [layout.hidden, layout.pinned, cols],
   );
+  const deferredSearch = useDeferredValue(layout.search);
   const visible = useMemo(
-    () => visibleRows(cols, rows, layout),
-    [cols, rows, layout.search, layout.filters, layout.sort],
+    () => visibleRows(cols, rows, deferredSearch === layout.search ? layout : { ...layout, search: deferredSearch }),
+    [cols, rows, deferredSearch, layout.filters, layout.sort],
   );
   const shown = useMemo(() => project(visible, ids), [visible, ids]);
   const headers = useMemo(() => ids.map((i) => cols[i]), [ids, cols]);
@@ -115,7 +118,10 @@ export function ExploreResult(props: {
     else delete filters[column];
     patch({ filters });
   };
-  const draft = aggregationDraft(props.statement, cols, v);
+  const draft = useMemo(
+    () => (result.truncated && props.onDraft ? aggregationDraft(props.statement, cols, v) : ""),
+    [result.truncated, props.onDraft, props.statement, cols, v],
+  );
   const copy = async () => {
     if (!selection) return;
     const [a, b] = selection.start,
@@ -163,11 +169,17 @@ export function ExploreResult(props: {
     }
   };
   const toggle = (list: number[]) => (list.includes(column) ? list.filter((i) => i !== column) : [...list, column]);
-  const fields = cols.map((_, i) => (
-    <option value={i} key={i}>
-      {label(i)}
-    </option>
-  ));
+  const fields = useMemo(
+    () =>
+      tools || view !== "Grid"
+        ? cols.map((_, i) => (
+            <option value={i} key={i}>
+              {labels[i] ?? ""}
+            </option>
+          ))
+        : null,
+    [tools, view, cols, labels],
+  );
   const table = useMemo(() => (pivot ? pivotTable(points) : null), [pivot, points]);
   return (
     <div className="explore-result">
@@ -399,26 +411,28 @@ export function ExploreResult(props: {
           ) : (
             <>
               <canvas ref={canvas} aria-label={title + " · " + scope} role="img" />
-              <details>
+              <details onToggle={(e) => setDetailsOpen(e.currentTarget.open)}>
                 <summary>Chart data · visible rows only</summary>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{label(v.x)}</th>
-                      {v.group >= 0 && <th>{label(v.group)}</th>}
-                      <th>{metric}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {points.map((p, i) => (
-                      <tr key={i}>
-                        <td>{displayCell(p.x)}</td>
-                        {v.group >= 0 && <td>{displayCell(p.group)}</td>}
-                        <td>{p.y ?? "—"}</td>
+                {detailsOpen && (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>{label(v.x)}</th>
+                        {v.group >= 0 && <th>{label(v.group)}</th>}
+                        <th>{metric}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {points.map((p, i) => (
+                        <tr key={i}>
+                          <td>{displayCell(p.x)}</td>
+                          {v.group >= 0 && <td>{displayCell(p.group)}</td>}
+                          <td>{p.y ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </details>
             </>
           )}
@@ -459,4 +473,4 @@ export function ExploreResult(props: {
       </dialog>
     </div>
   );
-}
+});

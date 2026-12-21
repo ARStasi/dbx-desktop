@@ -534,10 +534,30 @@ func (s *SecretService) GetPermissions(profile, securableType, fullName string) 
 	ctx, cancel := context.WithTimeout(context.Background(), secretTimeout)
 	defer cancel()
 
-	directResp, directErr := w.grants.Get(ctx, catalog.GetGrantRequest{
-		SecurableType: secType,
-		FullName:      full,
-	})
+	var (
+		directResp *catalog.GetPermissionsResponse
+		directErr  error
+		effResp    *catalog.EffectivePermissionsList
+		effErr     error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		directResp, directErr = w.grants.Get(ctx, catalog.GetGrantRequest{
+			SecurableType: secType,
+			FullName:      full,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		effResp, effErr = w.grants.GetEffective(ctx, catalog.GetEffectiveRequest{
+			SecurableType: secType,
+			FullName:      full,
+		})
+	}()
+	wg.Wait()
+
 	if directErr == nil && directResp != nil {
 		for _, a := range directResp.PrivilegeAssignments {
 			for _, p := range a.Privileges {
@@ -549,10 +569,6 @@ func (s *SecretService) GetPermissions(profile, securableType, fullName string) 
 		}
 	}
 
-	effResp, effErr := w.grants.GetEffective(ctx, catalog.GetEffectiveRequest{
-		SecurableType: secType,
-		FullName:      full,
-	})
 	if effErr == nil && effResp != nil {
 		for _, a := range effResp.PrivilegeAssignments {
 			for _, p := range a.Privileges {
@@ -696,26 +712,37 @@ func (s *SecretService) ShareWithPrincipal(profile string, req ShareSecretInput)
 
 	// Optional parent container USE grants so teammates can traverse to the secret.
 	if req.IncludeParentUse {
-		if _, err := w.grants.Update(ctx, catalog.UpdatePermissions{
-			SecurableType: "catalog",
-			FullName:      c,
-			Changes: []catalog.PermissionsChange{
-				{Principal: principal, Add: []catalog.Privilege{catalog.PrivilegeUseCatalog}},
-			},
-		}); err != nil {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("Could not grant USE_CATALOG on %s (%s). If %s already has catalog access, no action is needed; otherwise ask a catalog admin to run the SQL below.", c, cleanErr(err), principal))
+		var catErr, schErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, catErr = w.grants.Update(ctx, catalog.UpdatePermissions{
+				SecurableType: "catalog",
+				FullName:      c,
+				Changes: []catalog.PermissionsChange{
+					{Principal: principal, Add: []catalog.Privilege{catalog.PrivilegeUseCatalog}},
+				},
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			_, schErr = w.grants.Update(ctx, catalog.UpdatePermissions{
+				SecurableType: "schema",
+				FullName:      c + "." + sch,
+				Changes: []catalog.PermissionsChange{
+					{Principal: principal, Add: []catalog.Privilege{catalog.PrivilegeUseSchema}},
+				},
+			})
+		}()
+		wg.Wait()
+		if catErr != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Could not grant USE_CATALOG on %s (%s). If %s already has catalog access, no action is needed; otherwise ask a catalog admin to run the SQL below.", c, cleanErr(catErr), principal))
 		} else {
 			res.Applied = append(res.Applied, fmt.Sprintf("Granted USE_CATALOG on catalog %s", c))
 		}
-
-		if _, err := w.grants.Update(ctx, catalog.UpdatePermissions{
-			SecurableType: "schema",
-			FullName:      c + "." + sch,
-			Changes: []catalog.PermissionsChange{
-				{Principal: principal, Add: []catalog.Privilege{catalog.PrivilegeUseSchema}},
-			},
-		}); err != nil {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("Could not grant USE_SCHEMA on %s.%s (%s). Ask a schema owner to run the SQL below if needed.", c, sch, cleanErr(err)))
+		if schErr != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Could not grant USE_SCHEMA on %s.%s (%s). Ask a schema owner to run the SQL below if needed.", c, sch, cleanErr(schErr)))
 		} else {
 			res.Applied = append(res.Applied, fmt.Sprintf("Granted USE_SCHEMA on schema %s.%s", c, sch))
 		}
@@ -938,6 +965,7 @@ func (s *SecretService) CheckProjectSecrets(profile, projectPath string, vars ma
 	ctx, cancel := context.WithTimeout(context.Background(), secretTimeout)
 	defer cancel()
 
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i, entry := range resolved {
 		if strings.Contains(entry.ResolvedFullName, "${") || entry.ResolvedFullName == "" {
@@ -951,6 +979,8 @@ func (s *SecretService) CheckProjectSecrets(profile, projectPath string, vars ma
 		wg.Add(1)
 		go func(idx int, e secrets.ResolvedEntry) {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			sec, err := w.secretsUC.GetSecret(ctx, catalog.GetSecretRequest{
 				FullName:     e.ResolvedFullName,
 				IncludeValue: false,

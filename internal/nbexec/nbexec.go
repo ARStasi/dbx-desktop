@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -290,11 +291,37 @@ func convert(ctx context.Context, api Doer, st commandStatus) Output {
 		if r.FileName != "" {
 			names = append([]string{r.FileName}, names...)
 		}
-		for _, n := range names {
-			if url, err := image(ctx, api, n); err == nil {
+		if len(names) == 1 {
+			if url, err := image(ctx, api, names[0]); err == nil {
 				out.Images = append(out.Images, url)
 			} else {
 				out.ImageNotes = append(out.ImageNotes, err.Error())
+			}
+		} else if len(names) > 1 {
+			type imgRes struct {
+				url string
+				err error
+			}
+			results := make([]imgRes, len(names))
+			sem := make(chan struct{}, 4)
+			var wg sync.WaitGroup
+			for i, n := range names {
+				wg.Add(1)
+				go func(idx int, name string) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					u, err := image(ctx, api, name)
+					results[idx] = imgRes{url: u, err: err}
+				}(i, n)
+			}
+			wg.Wait()
+			for _, res := range results {
+				if res.err == nil {
+					out.Images = append(out.Images, res.url)
+				} else {
+					out.ImageNotes = append(out.ImageNotes, res.err.Error())
+				}
 			}
 		}
 	}

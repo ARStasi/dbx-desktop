@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { InsightsService, type OperationsIdentity, type Warehouse, type Workspace } from "../../bindings/dbx-desktop";
 import { loadCapabilities, useAllCapabilities } from "../access/useCapabilities";
 import { fmtNumber, fmtSeconds, isoDay, type Rec } from "../insights/model";
@@ -6,7 +6,7 @@ import { errorText, stateLabel } from "../lib";
 import { enabled } from "../shared/features";
 import type { ResourceRef } from "../shared/resource";
 import { labels, regionHealth } from "../status/health";
-import type { CloudStatusState } from "../status/useCloudStatus";
+import { useCloudStatus, type CloudStatusState } from "../status/useCloudStatus";
 import { connectWorkspace, useConnections } from "../workspaces/connectionStore";
 import {
   coverage,
@@ -40,7 +40,9 @@ const label = (id: string, aliases: Alias[]) => (aliases.length ? aliases.map((a
 const idPattern = /^[1-9]\d{0,18}$/;
 const dates = (s: Scope) => `${s.from} – ${isoDay(Date.parse(s.until) - DAY)} UTC`;
 
-export function Operations(props: Props) {
+export const Operations = memo(function Operations(props: Props) {
+  const storeCloud = useCloudStatus();
+  const cloudStatus = props.cloudStatus ?? storeCloud;
   const caps = useAllCapabilities();
   const connections = useConnections();
   const [profile, pick] = useState("");
@@ -105,7 +107,7 @@ export function Operations(props: Props) {
           </select>
         </label>
       </div>
-      {enabled("X2") && <Watches aliases={aliases} cloud={props.cloudStatus} onOpen={props.onOpen} />}
+      {enabled("X2") && <Watches aliases={aliases} cloud={cloudStatus} onOpen={props.onOpen} />}
       {gap.length > 0 && (
         <details className="card card-body" open={!aliases.length || undefined}>
           <summary>{gap.length} unverified or offline profiles</summary>
@@ -137,6 +139,7 @@ export function Operations(props: Props) {
             caps[profile]?.caps?.systemTables?.map((t) => t.access),
           ])}
           {...props}
+          cloudStatus={cloudStatus}
           who={who}
           targets={targets}
         />
@@ -147,7 +150,7 @@ export function Operations(props: Props) {
       )}
     </div>
   );
-}
+});
 
 type Observation = { rows?: Warehouse[]; error?: string; at?: number; loading?: boolean };
 function useWarehouses(who: OperationsIdentity) {
@@ -173,20 +176,22 @@ function useWarehouses(who: OperationsIdentity) {
   return { ...snapshot, refresh: () => bump((n) => n + 1) };
 }
 
-function Selection({ who, targets, onOpen, cloudStatus }: Props & { who: Alias; targets: Alias[] }) {
+function Selection({ who, targets, onOpen, cloudStatus, visible }: Props & { who: Alias; targets: Alias[] }) {
   const list = useWarehouses(who);
   const [warehouse, choose] = useState("");
   const [days, setDays] = useState(7);
   const [today, setToday] = useState(() => Math.floor(Date.now() / DAY));
   useEffect(() => {
+    if (!visible) return;
     const rollover = () => setToday(Math.floor(Date.now() / DAY));
+    rollover();
     const timeout = window.setTimeout(rollover, Math.max(0, (today + 1) * DAY - Date.now() + 100));
     window.addEventListener("focus", rollover);
     return () => {
       window.clearTimeout(timeout);
       window.removeEventListener("focus", rollover);
     };
-  }, [today]);
+  }, [today, visible]);
   // Invalidate old windows on wake without issuing new SQL.
   const range = period(days, today * DAY);
   const [ids, select] = useState<string[]>([who.workspaceId]);

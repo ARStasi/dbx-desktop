@@ -61,8 +61,51 @@ func load(path string) (*ini.File, error) {
 	return f, nil
 }
 
+type listCacheEntry struct {
+	info     os.FileInfo
+	notExist bool
+	profiles []Profile
+}
+
+var (
+	listCacheMu sync.RWMutex
+	listCache   = map[string]listCacheEntry{}
+)
+
+func invalidateCache(path string) {
+	listCacheMu.Lock()
+	delete(listCache, filepath.Clean(path))
+	listCacheMu.Unlock()
+}
+
+func sameStat(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
+}
+
 // List returns every profile in the file. A missing file is an empty list.
 func List(path string) ([]Profile, error) {
+	clean := filepath.Clean(path)
+	info, statErr := os.Stat(clean)
+
+	listCacheMu.RLock()
+	if ent, ok := listCache[clean]; ok {
+		if (statErr == nil && !ent.notExist && sameStat(info, ent.info)) ||
+			(errors.Is(statErr, os.ErrNotExist) && ent.notExist) {
+			out := make([]Profile, len(ent.profiles))
+			copy(out, ent.profiles)
+			listCacheMu.RUnlock()
+			return out, nil
+		}
+	}
+	listCacheMu.RUnlock()
+
+	if errors.Is(statErr, os.ErrNotExist) {
+		listCacheMu.Lock()
+		listCache[clean] = listCacheEntry{notExist: true, profiles: []Profile{}}
+		listCacheMu.Unlock()
+		return []Profile{}, nil
+	}
+
 	f, err := load(path)
 	if err != nil {
 		return nil, err
@@ -95,6 +138,14 @@ func List(path string) ([]Profile, error) {
 	sort.SliceStable(profiles, func(i, j int) bool {
 		return strings.ToLower(profiles[i].Name) < strings.ToLower(profiles[j].Name)
 	})
+
+	if statErr == nil {
+		cp := make([]Profile, len(profiles))
+		copy(cp, profiles)
+		listCacheMu.Lock()
+		listCache[clean] = listCacheEntry{info: info, profiles: cp}
+		listCacheMu.Unlock()
+	}
 	return profiles, nil
 }
 
@@ -176,15 +227,27 @@ func SuggestName(host string) string {
 
 // Exists reports whether a profile with that name is in the file.
 func Exists(path, name string) (bool, error) {
-	f, err := load(path)
+	if name == settingsSection {
+		f, err := load(path)
+		if err != nil {
+			return false, err
+		}
+		s, err := f.GetSection(name)
+		if err != nil {
+			return false, nil
+		}
+		return len(s.Keys()) > 0, nil
+	}
+	profiles, err := List(path)
 	if err != nil {
 		return false, err
 	}
-	s, err := f.GetSection(name)
-	if err != nil {
-		return false, nil
+	for _, p := range profiles {
+		if p.Name == name {
+			return true, nil
+		}
 	}
-	return len(s.Keys()) > 0, nil
+	return false, nil
 }
 
 // SaveTokenProfile writes a profile that authenticates with a personal access
@@ -321,5 +384,6 @@ func edit(path string, fn func(*ini.File) error) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
+	invalidateCache(path)
 	return nil
 }
